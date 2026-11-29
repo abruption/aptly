@@ -226,7 +226,12 @@ export class Router {
       input.eligible_profile_ids.some((id: unknown) => typeof id !== 'string') || new Set(input.eligible_profile_ids).size !== input.eligible_profile_ids.length ||
       !keysOnly(input.constraints, ['model_pinned', 'effort_pinned', 'role_pinned', 'fork_inherits', 'provenance_verified']) ||
       Object.values(input.constraints).some(v => typeof v !== 'boolean')) return invalid();
-    if (/\bsk-[A-Za-z0-9_-]{12,}|\bBearer\s+[A-Za-z0-9._~+\/-]{8,}={0,2}/i.test(input.task.summary)) return this.result('keep_current', 'sensitive_input');
+    // Request IDs become ledger keys and provider headers. Recognize key
+    // prefixes at the start or after a separator without blocking task-* IDs.
+    if (/(?:^|[-_])sk-[A-Za-z0-9_-]{12,}/i.test(input.request_id) ||
+        /\bsk-[A-Za-z0-9_-]{12,}|\bBearer\s+[A-Za-z0-9._~+\/-]{8,}={0,2}/i.test(input.task.summary)) {
+      return this.result('keep_current', 'sensitive_input');
+    }
     const req = clone(input) as unknown as RoutingInput;
     if (this.advisoryScope && !this.policy.profiles.length) return this.result('keep_current', 'no_candidates');
     const profiles = this.policy.profiles.filter(p => p.client === req.client && req.eligible_profile_ids.includes(p.id));
