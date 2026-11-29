@@ -1,10 +1,11 @@
 export type Client = 'codex' | 'claude';
+export type RecommendationClient = Client | 'antigravity';
 export type UnknownRecord = Record<string, unknown>;
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
-export interface Profile { id: string; client: Client; model: string; reasoning_effort?: string; }
+export interface Profile { id: string; client: RecommendationClient; model: string; reasoning_effort?: string; }
 export interface RoutingConstraints { model_pinned?: boolean; effort_pinned?: boolean; role_pinned?: boolean; fork_inherits?: boolean; provenance_verified?: boolean; }
 export interface RoutingTask { summary: string; operation: 'read_only' | 'write' | 'review' | 'analysis'; context_sufficient: boolean; }
-export interface RoutingInput { request_id: string; client: Client; task: RoutingTask; eligible_profile_ids: string[]; constraints: RoutingConstraints; }
+export interface RoutingInput { request_id: string; client: RecommendationClient; task: RoutingTask; eligible_profile_ids: string[]; constraints: RoutingConstraints; }
 export interface Usage { input_tokens: number; output_tokens: number; total_tokens: number; }
 export type RoutingStatus = 'recommended' | 'keep_current' | 'needs_context' | 'unavailable';
 export type BudgetLimit = 'max_daily_calls' | 'max_total_calls' | 'max_estimated_usd';

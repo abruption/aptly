@@ -11,6 +11,7 @@
 - [Codex example](#guide-codex-configuration)
 - [Claude Code example](#guide-claude-configuration)
 - [Direct recommendations](#guide-direct-recommendations)
+- [Antigravity CLI model recommendations (experimental)](#guide-antigravity-advisory)
 - [Explicit description for opaque spawns (0.1.4+)](#guide-explicit-spawn-context)
 - [Retry with additional context (0.1.5+)](#guide-context-retry)
 - [Prepare a separate independent delegation (0.1.6+)](#guide-fresh-delegation)
@@ -122,6 +123,53 @@ If any of `model_pinned`, `effort_pinned`, `role_pinned`, or `fork_inherits` in 
 | `unavailable` | Check the predefined `reason` code. Do not automatically retry a paid request with an unknown outcome under a new ID |
 
 The direct recommendation's `application: advisory_only` does not verify host settings or model access, or authorize execution. To retrieve a completed result again, keep the same ID, input, policy, and ledger. `unknown` means the outcome is uncertain; do not blindly retry with a new ID. A new request whose input has changed because context was added uses a different ID.
+
+<a id="guide-antigravity-advisory"></a>
+
+## Antigravity CLI model recommendations (experimental)
+
+Add the entry below to `.agents/mcp_config.json` in a trusted workspace. Replace `command` with the absolute path to your installed `aptly` executable and retain only the candidates listed by `agy models`.
+
+```json
+{
+  "mcpServers": {
+    "aptly-antigravity": {
+      "command": "/absolute/path/to/aptly",
+      "args": [
+        "serve",
+        "--client",
+        "antigravity"
+      ],
+      "env": {
+        "ROUTER_PROVIDER": "fixture",
+        "APTLY_ANTIGRAVITY_MODELS": "[\"gemini-4-hydrogen-medium\",\"gemini-4-carbon-medium\",\"gemini-4-neon-medium\"]"
+      }
+    }
+  }
+}
+```
+
+The suggested catalog uses Hydrogen Medium for simple work, Carbon Medium for routine work, and Neon Medium for deep work. Add `gemini-4-neon-high` to make it eligible for deep tasks that need more detailed reasoning. An omitted list or `[]` returns `no_candidates`. Aptly does not independently verify model access for your account.
+
+Check the server in `/mcp` and call `recommend_agent` with the arguments below. Approve that tool when prompted. If you preapprove it for headless use, use the exact permission `mcp(aptly-antigravity/recommend_agent)`.
+
+```json
+{
+  "request_id": "agy-sort-001",
+  "client": "antigravity",
+  "task": {
+    "summary": "Sort the supplied numbers [3, 1, 2] in ascending order.",
+    "operation": "analysis",
+    "context_sufficient": true
+  }
+}
+```
+
+The example uses local fixture rules. Pass the returned `profile.model` to `agy --model` when starting a new Antigravity CLI session. To use a native subagent, select its settings yourself. Aptly leaves the current session and native subagent settings untouched.
+
+To use the Decisions API, set `ROUTER_PROVIDER` to `decisions` and set `APTLY_ANTIGRAVITY_STATE_DIR` to the absolute path to an existing private directory (mode `700` on POSIX). Aptly keeps this budget and request history separate from existing Codex and Claude Code state. Supply `OPENAI_API_KEY` to the MCP process through a trusted launch environment and keep it out of configuration files and command arguments. An explicit recommendation sends the supplied description, task type, context sufficiency flag and candidate profiles to OpenAI and may incur a charge. Installing or configuring the server does not call the classifier.
+
+[Antigravity MCP](https://antigravity.google/docs/mcp?tab=cli) · [Permissions](https://antigravity.google/docs/cli-permissions)
 
 <a id="guide-explicit-spawn-context"></a>
 

@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "calls": 2,
+  "estimated_usd": 0.004,
+  "days": {
+    "2026-11-24": 2
+  },
+  "requests": {
+    "native-cache-codex": {
+      "digest": "d3dddf3b62809a449ee84027e9fdf16f4b19d5e71f48108299f12e061c88f67d",
+      "state": "complete",
+      "result": {
+        "status": "recommended",
+        "reason": "allowed_profile",
+        "application": "advisory_only",
+        "policy_version": "aptly-v010",
+        "catalog_version": "catalog-6a7382b62d31e99edd042076f749f831",
+        "profile_id": "codex-simple",
+        "profile": {
+          "id": "codex-simple",
+          "client": "codex",
+          "model": "gpt-6-luna",
+          "reasoning_effort": "max"
+        },
+        "latency_ms": 0,
+        "confidence": 1
+      }
+    },
+    "native-cache-claude": {
+      "digest": "f6a5a2bc11fd9923a85fcc688a1125c5a450a88daef02e6cdc8e76bf8051585c",
+      "state": "complete",
+      "result": {
+        "status": "recommended",
+        "reason": "allowed_profile",
+        "application": "advisory_only",
+        "policy_version": "aptly-v010",
+        "catalog_version": "catalog-6a7382b62d31e99edd042076f749f831",
+        "profile_id": "claude-simple",
+        "profile": {
+          "id": "claude-simple",
+          "client": "claude",
+          "model": "haiku"
+        },
+        "latency_ms": 0,
+        "confidence": 1
+      }
+    }
+  }
+}

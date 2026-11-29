@@ -11,6 +11,7 @@
 - [Codex 예제](#guide-codex-configuration)
 - [Claude Code 예제](#guide-claude-configuration)
 - [직접 추천](#guide-direct-recommendations)
+- [Antigravity CLI 모델 추천 (실험 기능)](#guide-antigravity-advisory)
 - [불투명 호출에 명시적 설명 전달 (0.1.4부터)](#guide-explicit-spawn-context)
 - [맥락 보충 후 재추천 (0.1.5부터)](#guide-context-retry)
 - [상속 추천에서 별도 독립 위임 준비 (0.1.6부터)](#guide-fresh-delegation)
@@ -122,6 +123,53 @@ fixture는 키·네트워크·자식 실행 없이 로컬 규칙으로 생성한
 | `unavailable` | 결과 사유를 나타내는 `reason`을 확인하십시오. 결과가 불명확한 유료 요청을 새 ID로 자동 재호출하지 마십시오 |
 
 직접 추천의 `application: advisory_only`는 호스트 설정 확인·모델 접근 권한·실행 승인이 아닙니다. 완료 결과를 재조회할 때는 같은 ID·입력·정책·원장을 유지하십시오. `unknown`은 결과가 불명확하다는 뜻이므로 새 ID로 무조건 재시도하지 마십시오. 맥락을 보완해 입력이 달라진 새 요청에는 다른 ID를 사용하십시오.
+
+<a id="guide-antigravity-advisory"></a>
+
+## Antigravity CLI 모델 추천 (실험 기능)
+
+Antigravity CLI용 추천을 사용하려면 신뢰하는 워크스페이스의 `.agents/mcp_config.json`에 아래 서버를 추가하십시오. `command`는 설치된 `aptly` 실행 파일의 절대 경로로 바꾸고, `agy models`에 표시되는 후보만 남기십시오.
+
+```json
+{
+  "mcpServers": {
+    "aptly-antigravity": {
+      "command": "/absolute/path/to/aptly",
+      "args": [
+        "serve",
+        "--client",
+        "antigravity"
+      ],
+      "env": {
+        "ROUTER_PROVIDER": "fixture",
+        "APTLY_ANTIGRAVITY_MODELS": "[\"gemini-4-hydrogen-medium\",\"gemini-4-carbon-medium\",\"gemini-4-neon-medium\"]"
+      }
+    }
+  }
+}
+```
+
+기본 후보 목록은 단순 작업에 Hydrogen Medium, 일반 작업에 Carbon Medium, 심층 작업에 Neon Medium입니다. 세밀한 추론이 필요한 심층 작업에 Neon High를 후보로 허용하려면 `gemini-4-neon-high`를 목록에 추가하십시오. 후보를 설정하지 않거나 `[]`로 설정하면 추천을 요청해도 `no_candidates`를 반환합니다. Aptly는 계정에서 모델을 실행할 수 있는지 확인하지 않습니다.
+
+`/mcp`에서 서버를 확인하고 `recommend_agent`에 아래 인자를 전달하십시오. 대화형 실행에서는 해당 도구를 승인하고, 비대화형 실행에서 미리 허용할 때는 `mcp(aptly-antigravity/recommend_agent)`를 지정하십시오.
+
+```json
+{
+  "request_id": "agy-sort-001",
+  "client": "antigravity",
+  "task": {
+    "summary": "Sort the supplied numbers [3, 1, 2] in ascending order.",
+    "operation": "analysis",
+    "context_sufficient": true
+  }
+}
+```
+
+예제는 로컬 테스트 규칙을 사용합니다. `profile.model`은 새 Antigravity CLI 세션에서 `agy --model`에 전달할 값입니다. Aptly는 현재 세션이나 네이티브 서브에이전트 설정을 변경하지 않습니다. 네이티브 서브에이전트를 쓸 때는 작업에 맞는 설정을 직접 선택하십시오.
+
+Decisions API를 사용하려면 `ROUTER_PROVIDER`를 `decisions`로 바꾸고 `APTLY_ANTIGRAVITY_STATE_DIR`에 본인만 접근할 수 있는 기존 디렉터리의 절대 경로를 지정하십시오(POSIX 권한 `700`). 기존 Codex·Claude Code의 상태 파일과 별도로 예산 및 요청을 기록합니다. 신뢰하는 실행 환경에서 MCP 프로세스에 `OPENAI_API_KEY`를 주입하고 설정 파일이나 명령 인자에 키를 쓰지 마십시오. 명시적으로 호출하면 작업 설명·작업 종류·문맥 충분성 표시와 추천 후보가 OpenAI로 전송되며 비용이 발생할 수 있습니다. 서버를 설치하거나 설정하는 것만으로는 분류 요청을 보내지 않습니다.
+
+[Antigravity MCP](https://antigravity.google/docs/mcp?tab=cli) · [Permissions](https://antigravity.google/docs/cli-permissions)
 
 <a id="guide-explicit-spawn-context"></a>
 
