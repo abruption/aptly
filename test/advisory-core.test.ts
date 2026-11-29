@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { Router, defaultPolicy } from '../src/core.ts';
@@ -76,6 +76,53 @@ test('advisory context, task size, and sensitive-input guards remain effective',
   assert.equal((await r.advise({ ...advice('size'), task: { ...advice().task, summary: 'x'.repeat(4001) } })).reason, 'invalid_input');
   assert.equal((await r.advise({ ...advice('secret'), task: { ...advice().task, summary: ['sk', 'proj', 'synthetic-private-sentinel'].join('-') } })).reason, 'sensitive_input');
   assert.equal(calls, 0);
+});
+
+test('credential-like IDs stop before preflight, reservation and ledger creation', async t => {
+  const ledgerPath = join(createTestTemp(t, 'codex-advice-id-privacy-'), 'ledger.json');
+  let calls = 0, preflights = 0;
+  const provider = Object.assign(async () => { calls++; return {choice:'codex-routine'}; }, {
+    preflight: () => { preflights++; },
+  });
+  const r = router(provider, {ledgerPath});
+  const sentinel = ['sk', 'synthetic-private-sentinel'].join('-');
+  const examples = [sentinel, 'prefix_' + sentinel, 'prefix-' + sentinel.toUpperCase()];
+  for (const id of examples) {
+    for (const result of [
+      await r.advise(advice(id)),
+      await r.advise(advice(id, 'claude')),
+      await r.recommend(strict(id)),
+    ]) {
+      assert.equal(result.status, 'keep_current');
+      assert.equal(result.reason, 'sensitive_input');
+      assert.ok(!JSON.stringify(result).includes(id));
+    }
+  }
+  assert.equal(calls, 0);
+  assert.equal(preflights, 0);
+  assert.equal(r.budgetStatus().usage.total_calls, 0);
+  assert.equal(existsSync(ledgerPath), false);
+  assert.equal(existsSync(ledgerPath + '.lock'), false);
+});
+
+test('credential-like historical ledger keys remain readable and ordinary IDs replay', async t => {
+  const ledgerPath = join(createTestTemp(t, 'codex-advice-id-history-'), 'ledger.json');
+  const ordinary = advice('task-123456789012345678');
+  const legacy = advice('legacy-placeholder');
+  const first = router(undefined, {ledgerPath});
+  assert.equal((await first.advise(ordinary)).status, 'recommended');
+  assert.equal((await first.advise(legacy)).status, 'recommended');
+  const sentinel = ['sk', 'synthetic-private-sentinel'].join('-');
+  const existing = JSON.parse(readFileSync(ledgerPath, 'utf8'));
+  existing.requests[sentinel] = existing.requests[legacy.request_id];
+  delete existing.requests[legacy.request_id];
+  const bytes = JSON.stringify(existing);
+  writeFileSync(ledgerPath, bytes);
+  const restarted = router(async () => assert.fail('unexpected dispatch'), {ledgerPath});
+  assert.equal((await restarted.advise(advice(sentinel))).reason, 'sensitive_input');
+  assert.equal((await restarted.advise(ordinary)).cached, true);
+  assert.equal((await restarted.advise({...ordinary, task: {...ordinary.task, summary: 'Changed task.'}})).reason, 'request_conflict');
+  assert.equal(readFileSync(ledgerPath, 'utf8'), bytes);
 });
 
 test('strict native recommendation still preserves missing or unverified evidence', async () => {
