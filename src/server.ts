@@ -41,7 +41,10 @@ function createAntigravityServer(env: NodeJS.ProcessEnv) {
   runtime_diagnostics:{version:VERSION},
  }));
  server.registerTool('recommend_agent',{
-  description:'Recommend an allowlisted model ID for manual agy --model selection. Supply a bounded task description. Does not configure or execute native subagents. Decisions mode sends the description to OpenAI and may incur a charge.',
+  description:'Recommend an allowlisted model ID for manual agy --model selection using a bounded task description. Advisory only. ' +
+   (mode==='decisions'
+    ? 'Sends request_id as X-Client-Request-Id and sends client, task.summary, task.operation, task.context_sufficient, and candidate profile IDs and descriptions in the body to the OpenAI Decisions API. Use an opaque ID free of sensitive information. Calls may incur a charge.'
+    : 'Uses local fixture rules.'),
   annotations,inputSchema:{request_id:z.string().min(1).max(96),client:z.literal('antigravity'),task:taskSchema,eligible_profile_ids:z.array(z.string()).min(1).max(20).optional(),constraints:constraintsSchema.optional()},
  },async(input,extra)=>content({...await router.advise(input,extra.signal),provider:mode}));
  return server;

@@ -167,7 +167,9 @@ fixture は、キー・ネットワーク・子エージェントの実行なし
 
 この例ではローカルのテスト用ルールを使います。新しい Antigravity CLI セッションを起動するときに、返された `profile.model` を `agy --model` に渡せます。ネイティブのサブエージェントを使う場合は、設定を自分で選んでください。Aptly は現在のセッションやネイティブのサブエージェントの設定を変更しません。
 
-Decisions API を使うには、`ROUTER_PROVIDER` を `decisions` に変更し、`APTLY_ANTIGRAVITY_STATE_DIR` に既存の非公開ディレクトリの絶対パスを指定してください（POSIX の権限は `700`）。予算とリクエストの記録は、既存の Codex と Claude Code の状態とは別に保存されます。信頼できる起動環境から MCP プロセスに `OPENAI_API_KEY` を渡し、設定ファイルやコマンド引数にキーを書かないでください。推薦を明示的に呼び出すと、作業の説明、種類、文脈が十分かどうか、候補プロファイルが OpenAI に送られ、料金が発生する場合があります。サーバーをインストールまたは設定するだけで分類を呼び出すことはありません。
+Decisions API を使うには、`ROUTER_PROVIDER` を `decisions` に変更し、`APTLY_ANTIGRAVITY_STATE_DIR` に既存の非公開ディレクトリの絶対パスを指定してください（POSIX の権限は `700`）。予算とリクエストの記録は、既存の Codex と Claude Code の状態とは別に保存されます。信頼できる起動環境から MCP プロセスに `OPENAI_API_KEY` を渡し、設定ファイルやコマンド引数にキーを書かないでください。
+
+Aptly が推薦のために OpenAI Decisions API を呼び出すと、料金が発生することがあります。Aptly は `request_id` を `X-Client-Request-Id` ヘッダーに入れて OpenAI Decisions API に送信します。本文には `client`、`task.summary`、`task.operation`、`task.context_sufficient`、候補プロファイルの ID と説明が含まれます。機密情報を含まないランダムな ID を使い、同じ入力のリクエストにだけ再利用してください。サーバーをインストールまたは設定するだけでは、分類リクエストは送信されません。[送信する情報](transmission.md#guide-transmission-limits)を参照してください。
 
 [Antigravity MCP](https://antigravity.google/docs/mcp?tab=cli) · [Permissions](https://antigravity.google/docs/cli-permissions)
 

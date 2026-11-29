@@ -167,7 +167,9 @@ Antigravity CLI용 추천을 사용하려면 신뢰하는 워크스페이스의 
 
 예제는 로컬 테스트 규칙을 사용합니다. `profile.model`은 새 Antigravity CLI 세션에서 `agy --model`에 전달할 값입니다. Aptly는 현재 세션이나 네이티브 서브에이전트 설정을 변경하지 않습니다. 네이티브 서브에이전트를 쓸 때는 작업에 맞는 설정을 직접 선택하십시오.
 
-Decisions API를 사용하려면 `ROUTER_PROVIDER`를 `decisions`로 바꾸고 `APTLY_ANTIGRAVITY_STATE_DIR`에 본인만 접근할 수 있는 기존 디렉터리의 절대 경로를 지정하십시오(POSIX 권한 `700`). 기존 Codex·Claude Code의 상태 파일과 별도로 예산 및 요청을 기록합니다. 신뢰하는 실행 환경에서 MCP 프로세스에 `OPENAI_API_KEY`를 주입하고 설정 파일이나 명령 인자에 키를 쓰지 마십시오. 명시적으로 호출하면 작업 설명·작업 종류·문맥 충분성 표시와 추천 후보가 OpenAI로 전송되며 비용이 발생할 수 있습니다. 서버를 설치하거나 설정하는 것만으로는 분류 요청을 보내지 않습니다.
+Decisions API를 사용하려면 `ROUTER_PROVIDER`를 `decisions`로 바꾸고 `APTLY_ANTIGRAVITY_STATE_DIR`에 본인만 접근할 수 있는 기존 디렉터리의 절대 경로를 지정하십시오(POSIX 권한 `700`). 기존 Codex·Claude Code의 상태 파일과 별도로 예산 및 요청을 기록합니다. 신뢰하는 실행 환경에서 MCP 프로세스에 `OPENAI_API_KEY`를 주입하고 설정 파일이나 명령 인자에 키를 쓰지 마십시오.
+
+Aptly가 추천을 위해 OpenAI Decisions API를 호출하면 비용이 발생할 수 있습니다. Aptly는 OpenAI Decisions API에 `request_id`를 `X-Client-Request-Id` 헤더로 보냅니다. 본문에는 `client`, `task.summary`, `task.operation`, `task.context_sufficient`와 후보 프로필의 ID 및 설명이 들어갑니다. 민감한 정보가 담기지 않은 무작위 ID를 사용하고, 입력이 같은 요청에만 ID를 재사용하십시오. 서버를 설치하거나 설정하는 것만으로는 분류 요청을 보내지 않습니다. [전송 항목](transmission.md#guide-transmission-limits)을 참고하십시오.
 
 [Antigravity MCP](https://antigravity.google/docs/mcp?tab=cli) · [Permissions](https://antigravity.google/docs/cli-permissions)
 

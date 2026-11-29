@@ -167,7 +167,9 @@ Check the server in `/mcp` and call `recommend_agent` with the arguments below. 
 
 The example uses local fixture rules. Pass the returned `profile.model` to `agy --model` when starting a new Antigravity CLI session. To use a native subagent, select its settings yourself. Aptly leaves the current session and native subagent settings untouched.
 
-To use the Decisions API, set `ROUTER_PROVIDER` to `decisions` and set `APTLY_ANTIGRAVITY_STATE_DIR` to the absolute path to an existing private directory (mode `700` on POSIX). Aptly keeps this budget and request history separate from existing Codex and Claude Code state. Supply `OPENAI_API_KEY` to the MCP process through a trusted launch environment and keep it out of configuration files and command arguments. An explicit recommendation sends the supplied description, task type, context sufficiency flag and candidate profiles to OpenAI and may incur a charge. Installing or configuring the server does not call the classifier.
+To use the Decisions API, set `ROUTER_PROVIDER` to `decisions` and set `APTLY_ANTIGRAVITY_STATE_DIR` to the absolute path to an existing private directory (mode `700` on POSIX). Aptly keeps this budget and request history separate from existing Codex and Claude Code state. Supply `OPENAI_API_KEY` to the MCP process through a trusted launch environment and keep it out of configuration files and command arguments.
+
+A `recommend_agent` call may incur a charge when it sends a request to OpenAI Decisions. Aptly sends `request_id` to the OpenAI Decisions API in the `X-Client-Request-Id` header. The body contains `client`, `task.summary`, `task.operation`, `task.context_sufficient`, and candidate profile IDs and descriptions. Use a random ID free of sensitive information and reuse it only with the same request input. Installing or configuring the server does not trigger classification. See [what Aptly sends](transmission.md#guide-transmission-limits).
 
 [Antigravity MCP](https://antigravity.google/docs/mcp?tab=cli) · [Permissions](https://antigravity.google/docs/cli-permissions)
 

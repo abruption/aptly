@@ -241,12 +241,22 @@ test('the explicit stdio CLI exposes advisory tools only and keeps native schema
         assert.deepEqual(names,['get_routing_capabilities','recommend_agent']);
         assert.equal(caps.candidate_status,'configured');
         assert.equal(caps.model_information.native_subagent_application,false);
-        const recommendation = tools.find(tool=>tool.name==='recommend_agent').annotations;
+        const unsafeId = ['workspace_sk', 'synthetic-private-sentinel'].join('-');
+        const blocked = await client.callTool({name:'recommend_agent',arguments:input(unsafeId)});
+        assert.equal(blocked.structuredContent.reason,'sensitive_input');
+        assert.ok(!JSON.stringify(blocked).includes(unsafeId));
+        const recommendation = tools.find(tool=>tool.name==='recommend_agent');
         assert.equal(tools.find(tool=>tool.name==='get_routing_capabilities').annotations.readOnlyHint,true);
-        assert.equal(recommendation.readOnlyHint,provider==='fixture');
-        assert.equal(recommendation.openWorldHint,provider==='decisions');
-        if (provider==='fixture') assert.equal(result.structuredContent.profile.model,hydrogen);
-        else {
+        assert.equal(recommendation.annotations.readOnlyHint,provider==='fixture');
+        assert.equal(recommendation.annotations.openWorldHint,provider==='decisions');
+        if (provider==='fixture') {
+          assert.match(recommendation.description,/local fixture rules/);
+          assert.doesNotMatch(recommendation.description,/OpenAI Decisions API/);
+          assert.equal(result.structuredContent.profile.model,hydrogen);
+        } else {
+          for (const field of ['request_id as X-Client-Request-Id','client,','task.summary','task.operation','task.context_sufficient','candidate profile IDs and descriptions','OpenAI Decisions API','opaque ID','may incur a charge']) {
+            assert.ok(recommendation.description.includes(field), 'missing Decisions disclosure: '+field);
+          }
           assert.equal(caps.credential_status,'not_configured');
           assert.equal(result.structuredContent.reason,'unauthorized');
           assert.equal(existsSync(join(dir,ledgerFile)),false);
