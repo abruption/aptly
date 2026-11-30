@@ -11,6 +11,7 @@
 - [密钥与重启](#guide-keys-and-restart)
 - [stable 启动器](#guide-stable-launcher)
 - [候选模型](#guide-models-and-environment)
+- [Antigravity CLI 模型与档位](#guide-antigravity-models-and-tiers)
 
 <a id="guide-host-config-locations"></a>
 
@@ -132,5 +133,23 @@ MCP 的 `env` 值是字符串，因此候选数组也须作为 JSON 字符串传
 未指定时使用上述默认值；`[]` 会禁用该宿主的推荐。空字符串、重复项、不支持的模型或无效 JSON 会报错。也支持别名 `CLAUDE_MODELS` 和 `CODEX_MODELS`，但同时设置同一提供商的主名称和别名会报错。候选设置不会覆盖现有选择，也不证明账户有模型访问权限。
 
 `set default` 保留现有候选、别名和传递声明，只为缺失的模型族添加默认值。即使 Codex 的继承候选在当前 CLI 中不可见，也不会覆盖。请在重启 MCP 后确认最终候选。
+
+<a id="guide-antigravity-models-and-tiers"></a>
+
+## Antigravity CLI 模型与档位
+
+下表中的模型 ID 可用于配置直接推荐。对于未指定模型和推理强度的单次内置 `self` 调用，Hook 会传入档位，由 Antigravity 根据档位决定实际运行的模型。
+
+| 任务级别 | 直接推荐的模型 ID | Hook 传入的档位 | 典型任务 |
+|---|---|---|---|
+| simple | `gemini-4-hydrogen-medium` | `flash_lite` | 日志摘要、信息提取、格式转换 |
+| routine | `gemini-4-carbon-medium` | `flash` | 翻译、范围明确的实现、常规代码审查 |
+| deep | `gemini-4-neon-medium` | `pro` | 依赖分析、复杂调试、深入的 PR 审查 |
+
+如果任务需要综合分析相互影响的约束或隐蔽的故障情形，可以将 `gemini-4-neon-high` 加入直接推荐的候选列表。
+
+请运行 `agy models` 查看账户可用的模型，将用于直接推荐的模型 ID 加入工作区 MCP 配置的 `APTLY_ANTIGRAVITY_MODELS`。省略列表或设为 `[]` 时，直接推荐的候选列表为空。请按工作区单独启用 Hook 的自动档位选择。
+
+[配置直接推荐](advanced.md#guide-antigravity-advisory) · [配置自动档位选择](advanced.md#guide-antigravity-hook)
 
 [安装](installation.md) · [问题排查](troubleshooting.md) · [指南目录](../zh-CN.md)
