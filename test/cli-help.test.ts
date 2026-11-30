@@ -53,6 +53,7 @@ test('help accepts valid options and optional known environment keys without per
   const f = fixture(t);
   for (const args of [
     ['--version','--help'], ['--help','--version'],
+    ['serve','--client','antigravity','--help'],
     ['set','transmission','--help','--show','--client','codex'],
     ['set','transmission','--review','--client','codex','--help'],
     ['inspect','codex','-','--help'], ['report','--output-dir','-','--help'],
@@ -76,6 +77,7 @@ test('invalid paths and arguments remain errors even when help is requested', { 
   for (const args of [
     ['set','transmission','--show','--review','--help'], ['set','transmission','excerpt','--review','--help'],
     ['unknown', '--help'], ['set env', '--help'], ['catalog refresh', '--output', '/x', '-h'], ['help', 'budget status'], ['help', 'catalog refresh'], ['--version','setup','--help'], ['help', 'unknown'], ['help', 'catalog', 'unknown'],
+    ['serve','--client','codex','--help'],
     ['setup', '--unknown', '--help'], ['setup', '--client', 'invalid', '--help'],
     ['setup', '--client', 'codex', '--client', 'claude', '--help'],
     ['setup', '--dry-run', '--help'], ['setup', '--include-existing', '--help'],

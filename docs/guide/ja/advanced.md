@@ -11,6 +11,7 @@
 - [Codex の例](#guide-codex-configuration)
 - [Claude Code の例](#guide-claude-configuration)
 - [直接推薦](#guide-direct-recommendations)
+- [Antigravity CLI のモデル推薦（試験機能）](#guide-antigravity-advisory)
 - [不透明な呼び出しへの明示的な説明（0.1.4 以降）](#guide-explicit-spawn-context)
 - [文脈を補って再推薦する（0.1.5 以降）](#guide-context-retry)
 - [別の独立した委任を準備する（0.1.6 以降）](#guide-fresh-delegation)
@@ -122,6 +123,55 @@ fixture は、キー・ネットワーク・子エージェントの実行なし
 | `unavailable` | 返された `reason` を確認してください。結果が不明な有料リクエストを新しい ID で自動再実行しないでください |
 
 直接推薦の `application: advisory_only` は、ホスト設定の確認・モデルへのアクセス権限・実行承認を意味しません。完了済みの結果を再照会する際は、同じ ID・入力・ポリシー・台帳を使用してください。`unknown` は結果が不明確であることを意味するため、新しい ID で無条件に再試行しないでください。コンテキストの補完で入力が変わった新規リクエストには、別の ID を使用してください。
+
+<a id="guide-antigravity-advisory"></a>
+
+## Antigravity CLI のモデル推薦（試験機能）
+
+信頼できるワークスペースの `.agents/mcp_config.json` に、以下のサーバーを追加してください。`command` をインストール済みの `aptly` 実行ファイルの絶対パスに置き換え、`agy models` に表示される候補だけを残してください。
+
+```json
+{
+  "mcpServers": {
+    "aptly-antigravity": {
+      "command": "/absolute/path/to/aptly",
+      "args": [
+        "serve",
+        "--client",
+        "antigravity"
+      ],
+      "env": {
+        "ROUTER_PROVIDER": "fixture",
+        "APTLY_ANTIGRAVITY_MODELS": "[\"gemini-4-hydrogen-medium\",\"gemini-4-carbon-medium\",\"gemini-4-neon-medium\"]"
+      }
+    }
+  }
+}
+```
+
+単純な作業には Hydrogen Medium、通常の作業には Carbon Medium、複雑な作業には Neon Medium が候補です。詳細な推論が必要な複雑な作業に Neon High を使えるようにするには、`gemini-4-neon-high` をリストに追加してください。リストを省略するか `[]` を指定すると、推薦の結果は `no_candidates` になります。Aptly はアカウントでモデルを利用できるかどうかを個別に確認しません。
+
+`/mcp` でサーバーを確認し、以下の引数で `recommend_agent` を呼び出してください。対話モードで確認が表示されたら、そのツールを承認してください。ヘッドレスモードで事前に許可する場合は、`mcp(aptly-antigravity/recommend_agent)` を指定してください。
+
+```json
+{
+  "request_id": "agy-sort-001",
+  "client": "antigravity",
+  "task": {
+    "summary": "Sort the supplied numbers [3, 1, 2] in ascending order.",
+    "operation": "analysis",
+    "context_sufficient": true
+  }
+}
+```
+
+この例ではローカルのテスト用ルールを使います。新しい Antigravity CLI セッションを起動するときに、返された `profile.model` を `agy --model` に渡せます。ネイティブのサブエージェントを使う場合は、設定を自分で選んでください。Aptly は現在のセッションやネイティブのサブエージェントの設定を変更しません。
+
+Decisions API を使うには、`ROUTER_PROVIDER` を `decisions` に変更し、`APTLY_ANTIGRAVITY_STATE_DIR` に既存の非公開ディレクトリの絶対パスを指定してください（POSIX の権限は `700`）。予算とリクエストの記録は、既存の Codex と Claude Code の状態とは別に保存されます。信頼できる起動環境から MCP プロセスに `OPENAI_API_KEY` を渡し、設定ファイルやコマンド引数にキーを書かないでください。
+
+Aptly が推薦のために OpenAI Decisions API を呼び出すと、料金が発生することがあります。Aptly は `request_id` を `X-Client-Request-Id` ヘッダーに入れて OpenAI Decisions API に送信します。本文には `client`、`task.summary`、`task.operation`、`task.context_sufficient`、候補プロファイルの ID と説明が含まれます。機密情報を含まないランダムな ID を使い、同じ入力のリクエストにだけ再利用してください。サーバーをインストールまたは設定するだけでは、分類リクエストは送信されません。[送信する情報](transmission.md#guide-transmission-limits)を参照してください。
+
+[Antigravity MCP](https://antigravity.google/docs/mcp?tab=cli) · [Permissions](https://antigravity.google/docs/cli-permissions)
 
 <a id="guide-explicit-spawn-context"></a>
 

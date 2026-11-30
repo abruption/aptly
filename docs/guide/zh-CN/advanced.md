@@ -11,6 +11,7 @@
 - [Codex 示例](#guide-codex-configuration)
 - [Claude Code 示例](#guide-claude-configuration)
 - [直接推荐](#guide-direct-recommendations)
+- [Antigravity CLI 模型推荐（实验功能）](#guide-antigravity-advisory)
 - [为不透明调用提供明确说明（0.1.4 起）](#guide-explicit-spawn-context)
 - [补充上下文后重新推荐（0.1.5 起）](#guide-context-retry)
 - [准备单独的独立委派（0.1.6 起）](#guide-fresh-delegation)
@@ -122,6 +123,55 @@ fixture 无需密钥、网络或执行子代理，即可返回本地模拟结果
 | `unavailable` | 检查预定义的 `reason` 代码；不要以新 ID 自动重新发起结果不明的付费请求 |
 
 直接推荐的 `application: advisory_only` 不代表已确认宿主配置、模型访问权限或执行批准。重新查询已完成的结果时，请保持相同的 ID、输入、策略和账本。`unknown` 表示结果不明确，不要无条件使用新 ID 重试。因补充上下文而改变输入的新请求，应使用不同的 ID。
+
+<a id="guide-antigravity-advisory"></a>
+
+## Antigravity CLI 模型推荐（实验功能）
+
+将下方条目添加到可信工作区的 `.agents/mcp_config.json` 中。把 `command` 替换为已安装的 `aptly` 可执行文件的绝对路径，并仅保留 `agy models` 列出的候选模型。
+
+```json
+{
+  "mcpServers": {
+    "aptly-antigravity": {
+      "command": "/absolute/path/to/aptly",
+      "args": [
+        "serve",
+        "--client",
+        "antigravity"
+      ],
+      "env": {
+        "ROUTER_PROVIDER": "fixture",
+        "APTLY_ANTIGRAVITY_MODELS": "[\"gemini-4-hydrogen-medium\",\"gemini-4-carbon-medium\",\"gemini-4-neon-medium\"]"
+      }
+    }
+  }
+}
+```
+
+推荐用 Hydrogen Medium 处理简单任务、Carbon Medium 处理常规任务、Neon Medium 处理复杂任务。如需为要求细致推理的复杂任务增加候选模型，请在列表中加入 `gemini-4-neon-high`。省略列表或设为 `[]` 时，推荐请求会返回 `no_candidates`。Aptly 不会单独验证当前账号能否运行这些模型。
+
+在 `/mcp` 中确认服务器，再使用下方参数调用 `recommend_agent`。交互模式下，请在出现提示时批准该工具。如需为非交互运行预先授权，请指定 `mcp(aptly-antigravity/recommend_agent)`。
+
+```json
+{
+  "request_id": "agy-sort-001",
+  "client": "antigravity",
+  "task": {
+    "summary": "Sort the supplied numbers [3, 1, 2] in ascending order.",
+    "operation": "analysis",
+    "context_sufficient": true
+  }
+}
+```
+
+示例使用本地测试规则。启动新的 Antigravity CLI 会话时，可将返回的 `profile.model` 传给 `agy --model`。如需调用原生子代理，请自行选择设置。Aptly 不会修改当前会话或原生子代理的设置。
+
+使用 Decisions API 时，请将 `ROUTER_PROVIDER` 设为 `decisions`，并将 `APTLY_ANTIGRAVITY_STATE_DIR` 设为已有私有目录的绝对路径（POSIX 权限为 `700`）。预算和请求记录与现有 Codex 和 Claude Code 的状态分开存放。请通过可信启动环境向 MCP 进程提供 `OPENAI_API_KEY`，不要将密钥写入配置文件或命令参数。
+
+Aptly 调用 OpenAI Decisions API 获取推荐时可能产生费用。Aptly 通过 `X-Client-Request-Id` 请求头将 `request_id` 发送给 OpenAI Decisions API。请求正文包含 `client`、`task.summary`、`task.operation`、`task.context_sufficient` 以及候选模型配置的 ID 和说明。请使用不含敏感信息的随机 ID，并且仅对输入相同的请求复用该 ID。安装或配置服务器不会发起分类请求。请参阅[发送的内容](transmission.md#guide-transmission-limits)。
+
+[Antigravity MCP](https://antigravity.google/docs/mcp?tab=cli) · [Permissions](https://antigravity.google/docs/cli-permissions)
 
 <a id="guide-explicit-spawn-context"></a>
 

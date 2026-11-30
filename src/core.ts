@@ -3,11 +3,12 @@ import { openSync, closeSync, readFileSync, writeFileSync, renameSync, unlinkSyn
 import { isRecord, errorCode } from './types.ts';
 import { builtInProfiles, resolveCatalog, isSupportedProfile } from './catalog.ts';
 import { acquireLedgerLock } from './ledger-lock.ts';
+import { isAntigravityProfile } from './antigravity-catalog.ts';
 import { defaultBudgetLimits } from './budget.ts';
 import type { BudgetLimits } from './budget.ts';
 import type { LedgerLock } from './ledger-lock.ts';
 const defaultCatalog = resolveCatalog({});
-import type { BudgetLimit, Client, Profile, RoutingInput, RoutingPolicy, RoutingProvider, RoutingResult, RoutingStatus, UnknownRecord, Usage } from './types.ts';
+import type { BudgetLimit, Profile, RecommendationClient, RoutingInput, RoutingPolicy, RoutingProvider, RoutingResult, RoutingStatus, UnknownRecord, Usage } from './types.ts';
 
 export const defaultPolicy: Readonly<RoutingPolicy> = Object.freeze<RoutingPolicy>({
   version: 'aptly-v010', catalog_version: defaultCatalog.version, max_summary_bytes: 4000,
@@ -17,8 +18,9 @@ export const defaultPolicy: Readonly<RoutingPolicy> = Object.freeze<RoutingPolic
   profile_descriptions: Object.freeze(defaultCatalog.descriptions),
 });
 interface LedgerRecord { digest: string; state: 'complete' | 'unknown'; result?: RoutingResult; }
-interface LedgerState { version: 1; calls: number; estimated_usd: number; days: Record<string, number>; requests: Record<string, LedgerRecord>; }
-interface RouterOptions { policy?: RoutingPolicy; provider?: RoutingProvider; ledgerPath?: string; budgetConfigurable?: boolean; }
+type AdvisoryScope = 'antigravity';
+interface LedgerState { version: 1; scope?: AdvisoryScope; calls: number; estimated_usd: number; days: Record<string, number>; requests: Record<string, LedgerRecord>; }
+interface RouterOptions { policy?: RoutingPolicy; provider?: RoutingProvider; ledgerPath?: string; budgetConfigurable?: boolean; advisoryScope?: AdvisoryScope; }
 type Metadata = Pick<RoutingResult, 'latency_ms' | 'confidence' | 'usage'>;
 const clone = <T>(value: T): T => structuredClone(value);
 const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(canonical) : isRecord(value) ? Object.fromEntries(Object.keys(value).sort().map(k => [k, canonical(value[k])])) : value;
@@ -27,7 +29,7 @@ const digest = (value: unknown): string => {
   if (serialized === undefined) throw new Error('invalid_digest');
   return createHash('sha256').update(serialized).digest('hex');
 };
-const empty = (): LedgerState => ({ version: 1, calls: 0, estimated_usd: 0, days: {}, requests: {} });
+const empty = (scope?: AdvisoryScope): LedgerState => ({ version: 1, ...(scope ? { scope } : {}), calls: 0, estimated_usd: 0, days: {}, requests: {} });
 const own = (obj: object, key: PropertyKey): boolean => Object.hasOwn(obj, key);
 const keysOnly = (obj: unknown, allowed: readonly string[]): obj is UnknownRecord => isRecord(obj) && Object.keys(obj).every(k => allowed.includes(k));
 const safeInt = (n: unknown, max = 1e9): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 && n <= max;
@@ -38,8 +40,6 @@ const usageOf = (usage: unknown): Usage => {
   if (!safeInt(input_tokens) || !safeInt(output_tokens) || !safeInt(total_tokens) || total_tokens !== input_tokens + output_tokens) throw new Error('invalid_usage');
   return { input_tokens, output_tokens, total_tokens };
 };
-// Runtime eligibility stays within the current finite catalog; archival compatibility below does not expand it.
-const supportedProfile = (p: UnknownRecord | Profile): boolean => isSupportedProfile(p);
 // Storage compatibility only. These retired tuples may be read from an old
 // ledger, but do not enter the runtime catalog or grant Hook execution rights.
 const legacyStoredProfiles: readonly Profile[] = [
@@ -49,7 +49,8 @@ const legacyStoredProfiles: readonly Profile[] = [
   {id:'claude-routine',client:'claude',model:'haiku'},
   {id:'claude-deep',client:'claude',model:'sonnet'},
 ];
-function isStoredProfile(value: unknown): value is Profile {
+function isStoredProfile(value: unknown, scope?: AdvisoryScope): value is Profile {
+  if (scope === 'antigravity') return isAntigravityProfile(value);
   if (isSupportedProfile(value)) return true;
   if (!isRecord(value) || Object.getOwnPropertySymbols(value).length) return false;
   const descriptors=Object.getOwnPropertyDescriptors(value);
@@ -65,10 +66,11 @@ const outcomeReasons: Record<RoutingStatus, readonly string[]> = {
   needs_context: ['insufficient_context', 'provider_needs_context'],
   unavailable: ['budget_exhausted'],
 };
-const isClient = (value: unknown): value is Client => value === 'codex' || value === 'claude';
+const isClient = (value: unknown, scope?: AdvisoryScope): value is RecommendationClient =>
+  scope === 'antigravity' ? value === 'antigravity' : value === 'codex' || value === 'claude';
 const preservedFields = ['model_pinned', 'effort_pinned', 'role_pinned', 'fork_inherits'] as const;
 
-export function validateStoredOutcome(result: unknown): asserts result is RoutingResult {
+export function validateStoredOutcome(result: unknown, scope?: AdvisoryScope): asserts result is RoutingResult {
   if (!keysOnly(result, ['status', 'reason', 'application', 'policy_version', 'catalog_version', 'profile_id', 'profile', 'usage', 'latency_ms', 'confidence']) ||
     typeof result.status !== 'string' || !own(outcomeReasons, result.status) || typeof result.reason !== 'string' || !outcomeReasons[result.status as RoutingStatus].includes(result.reason) || result.application !== 'advisory_only' ||
     !safeVersion(result.policy_version) || !safeVersion(result.catalog_version) ||
@@ -78,11 +80,13 @@ export function validateStoredOutcome(result: unknown): asserts result is Routin
   if (result.status === 'recommended') {
     // Validate archival shape/known provenance without requiring membership
     // in today's selected subset. Eligibility is checked again before reuse.
-    if (!isStoredProfile(result.profile) || result.profile_id !== result.profile.id) throw new Error('invalid_outcome');
+    if (!isStoredProfile(result.profile, scope) || result.profile_id !== result.profile.id) throw new Error('invalid_outcome');
   } else if (own(result, 'profile') || own(result, 'profile_id')) throw new Error('invalid_outcome');
 }
-export function validateLedgerState(state: unknown): asserts state is LedgerState {
-  if (!keysOnly(state, ['version', 'calls', 'estimated_usd', 'days', 'requests']) || state.version !== 1 || !safeInt(state.calls) || typeof state.estimated_usd !== 'number' || !Number.isFinite(state.estimated_usd) || state.estimated_usd < 0 ||
+export function validateLedgerState(state: unknown, scope?: AdvisoryScope): asserts state is LedgerState {
+  if (!keysOnly(state, ['version', 'scope', 'calls', 'estimated_usd', 'days', 'requests']) ||
+    (scope === undefined ? own(state, 'scope') : state.scope !== scope) ||
+    state.version !== 1 || !safeInt(state.calls) || typeof state.estimated_usd !== 'number' || !Number.isFinite(state.estimated_usd) || state.estimated_usd < 0 ||
     !isRecord(state.days) || !isRecord(state.requests)) throw new Error('invalid_ledger');
   const days = state.days;
   if (Object.entries(days).some(([day, calls]) => !/^\d{4}-\d{2}-\d{2}$/.test(day) || !safeInt(calls))) throw new Error('invalid_ledger');
@@ -90,7 +94,7 @@ export function validateLedgerState(state: unknown): asserts state is LedgerStat
   if (Object.values(validatedDays).reduce((a, b) => a + b, 0) !== state.calls) throw new Error('invalid_ledger');
   for (const [id, record] of Object.entries(state.requests)) {
     if (!/^[A-Za-z0-9_-]{1,96}$/.test(id) || ['__proto__', 'constructor', 'prototype'].includes(id) || !keysOnly(record, ['digest', 'state', 'result']) || typeof record.digest !== 'string' || !/^[a-f0-9]{64}$/.test(record.digest) || (record.state !== 'complete' && record.state !== 'unknown')) throw new Error('invalid_ledger');
-    if (record.state === 'complete') validateStoredOutcome(record.result);
+    if (record.state === 'complete') validateStoredOutcome(record.result, scope);
     else if (own(record, 'result')) throw new Error('invalid_ledger');
   }
 }
@@ -103,7 +107,9 @@ export class Router {
   active: number;
   private budgetConfigurable: boolean;
   private heldLedgerLock: LedgerLock | undefined;
-  constructor({ policy = defaultPolicy, provider, ledgerPath, budgetConfigurable = policy === defaultPolicy }: RouterOptions = {}) {
+  private readonly advisoryScope: AdvisoryScope | undefined;
+  constructor({ policy = defaultPolicy, provider, ledgerPath, budgetConfigurable = policy === defaultPolicy, advisoryScope }: RouterOptions = {}) {
+    this.advisoryScope = advisoryScope;
     this.budgetConfigurable = budgetConfigurable;
     this.policy = clone(policy);
     const integerCaps = { max_summary_bytes: 64000, max_concurrency: 16, max_daily_calls: 100000, max_total_calls: 1000000, timeout_ms: 60000 } as const;
@@ -115,10 +121,11 @@ export class Router {
     if (typeof provider !== 'function') throw new Error('invalid_provider');
     if (!Array.isArray(policy.profiles) || policy.profiles.length > 20 || policy.profiles.some(p => !p || typeof p !== 'object') || new Set(policy.profiles.map(p => p.id)).size !== policy.profiles.length) throw new Error('invalid_policy');
     for (const p of policy.profiles) {
-      if (!keysOnly(p, ['id', 'client', 'model', 'reasoning_effort']) || typeof p.id !== 'string' || !/^[a-z0-9-]{1,64}$/.test(p.id) || !supportedProfile(p) || (p.client === 'claude' && own(p, 'reasoning_effort'))) throw new Error('invalid_policy');
+      if (!keysOnly(p, ['id', 'client', 'model', 'reasoning_effort']) || typeof p.id !== 'string' || !/^[a-z0-9-]{1,64}$/.test(p.id) ||
+        !(advisoryScope === 'antigravity' ? isAntigravityProfile(p) : isSupportedProfile(p)) || (p.client === 'claude' && own(p, 'reasoning_effort'))) throw new Error('invalid_policy');
     }
     if (policy.profile_descriptions !== undefined && (!isRecord(policy.profile_descriptions) || Object.entries(policy.profile_descriptions).some(([id,value]) => !/^[a-z0-9-]{1,64}$/.test(id) || typeof value!=='string' || !value.trim() || Buffer.byteLength(value)>2400))) throw new Error('invalid_policy');
-    this.provider = provider; this.ledgerPath = ledgerPath; this.state = empty(); this.active = 0;
+    this.provider = provider; this.ledgerPath = ledgerPath; this.state = empty(advisoryScope); this.active = 0;
   }
   /** Stable legacy-default projection for runtime budget knobs only. Custom library policies retain their full identity. */
   semanticPolicy(): RoutingPolicy {
@@ -142,7 +149,7 @@ export class Router {
   budgetStatus() {
     if(this.active)throw Object.assign(new Error('ledger_locked'),{code:'ledger_locked'});
     if(!this.ledgerPath)return this.budgetSnapshot();
-    try{lstatSync(this.ledgerPath);}catch(error){if(errorCode(error)==='ENOENT'){this.state=empty();return this.budgetSnapshot();}throw error;}
+    try{lstatSync(this.ledgerPath);}catch(error){if(errorCode(error)==='ENOENT'){this.state=empty(this.advisoryScope);return this.budgetSnapshot();}throw error;}
     const lock=acquireLedgerLock(this.ledgerPath,{initialize:false});
     this.heldLedgerLock=lock;
     try{this.load({readOnly:true});return this.budgetSnapshot();}
@@ -157,16 +164,16 @@ export class Router {
   result(status: RoutingStatus, reason: string, extra: Partial<RoutingResult> = {}): RoutingResult {
     return { status, reason, application: 'advisory_only', policy_version: this.policy.version, catalog_version: this.policy.catalog_version, ...extra };
   }
-  validateOutcome(result: unknown): asserts result is RoutingResult { validateStoredOutcome(result); }
+  validateOutcome(result: unknown): asserts result is RoutingResult { validateStoredOutcome(result, this.advisoryScope); }
   load({readOnly=false}:{readOnly?:boolean}={}): void {
     if (!this.ledgerPath) return;
     this.heldLedgerLock?.assertHeld();
     try {
       const stat = lstatSync(this.ledgerPath);
       if (!stat.isFile() || stat.isSymbolicLink() || (readOnly && process.platform!=='win32' && ((stat.mode&0o077)!==0 || (process.getuid && stat.uid!==process.getuid())))) throw new Error('unsafe_ledger');
-      if(!readOnly)chmodSync(this.ledgerPath, 0o600);
       const state: unknown = JSON.parse(readFileSync(this.ledgerPath, 'utf8'));
-      validateLedgerState(state);
+      validateLedgerState(state, this.advisoryScope);
+      if (!readOnly) chmodSync(this.ledgerPath, 0o600);
       // All records, counters and outcomes were validated above; no parsed
       // JSON shape is trusted at the file boundary before those checks.
       this.state = state as unknown as LedgerState;
@@ -189,13 +196,14 @@ export class Router {
   }
   /** Strict native-routing path: preserves existing host-evidence and digest semantics. */
   async recommend(input: unknown, signal?: AbortSignal): Promise<RoutingResult> {
+    if (this.advisoryScope) return this.result('unavailable', 'invalid_input');
     return this.route(input, 'hook', signal);
   }
   /** Independent task advice. Omitted constraints mean no caller-declared pins,
    * not verified host settings. A legacy provenance flag grants no authority. */
   async advise(input: unknown, signal?: AbortSignal): Promise<RoutingResult> {
     const invalid = (): RoutingResult => this.result('unavailable', 'invalid_input');
-    if (!keysOnly(input, ['request_id', 'client', 'task', 'eligible_profile_ids', 'constraints']) || !isClient(input.client)) return invalid();
+    if (!keysOnly(input, ['request_id', 'client', 'task', 'eligible_profile_ids', 'constraints']) || !isClient(input.client, this.advisoryScope)) return invalid();
     const constraints = own(input, 'constraints') ? input.constraints : {};
     if (!keysOnly(constraints, [...preservedFields, 'provenance_verified']) || Object.values(constraints).some(value => typeof value !== 'boolean')) return invalid();
     const declared = Object.fromEntries(preservedFields.map(key => [key, constraints[key] ?? false]));
@@ -209,7 +217,7 @@ export class Router {
     if (signal?.aborted) return cancelled();
     const invalid = (): RoutingResult => this.result('unavailable', 'invalid_input');
     if (!keysOnly(input, ['request_id', 'client', 'task', 'eligible_profile_ids', 'constraints']) ||
-      typeof input.request_id !== 'string' || !/^[A-Za-z0-9_-]{1,96}$/.test(input.request_id) || !isClient(input.client) ||
+      typeof input.request_id !== 'string' || !/^[A-Za-z0-9_-]{1,96}$/.test(input.request_id) || !isClient(input.client, this.advisoryScope) ||
       ['__proto__', 'constructor', 'prototype'].includes(input.request_id) ||
       !keysOnly(input.task, ['summary', 'operation', 'context_sufficient']) || typeof input.task.summary !== 'string' ||
       !input.task.summary.trim() || Buffer.byteLength(input.task.summary) > this.policy.max_summary_bytes ||
@@ -225,6 +233,7 @@ export class Router {
       return this.result('keep_current', 'sensitive_input');
     }
     const req = clone(input) as unknown as RoutingInput;
+    if (this.advisoryScope && !this.policy.profiles.length) return this.result('keep_current', 'no_candidates');
     const profiles = this.policy.profiles.filter(p => p.client === req.client && req.eligible_profile_ids.includes(p.id));
     if (!profiles.length && !req.eligible_profile_ids.length) return this.result('keep_current','no_candidates');
     if (profiles.length !== req.eligible_profile_ids.length) return this.result('keep_current', 'unsupported_profile');

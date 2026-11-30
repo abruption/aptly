@@ -5,6 +5,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { Client } from './types.ts';
 import { pathToFileURL } from 'node:url';
 import { runtime } from './runtime.ts';
+import { antigravityRuntime } from './antigravity-runtime.ts';
 import { VERSION } from './version.ts';
 import { hookInput, hookOutput } from './hook.ts';
 import { resolveProvenance } from './provenance.ts';
@@ -25,7 +26,32 @@ const observationSchema=z.object({client:hookSchema.client.optional(),event:hook
 });
 const content=(result:Record<string,unknown>):CallToolResult=>({content:[{type:'text',text:JSON.stringify(result)}],structuredContent:result});
 
-export function createServer({env:inputEnv=process.env}:{env?:NodeJS.ProcessEnv}={}) {
+interface ServerOptions { env?: NodeJS.ProcessEnv; advisoryClient?: 'antigravity'; }
+
+function createAntigravityServer(env: NodeJS.ProcessEnv) {
+ const {router,mode,budget,candidateStatus,credentialStatus}=antigravityRuntime(env);
+ const server=new McpServer({name:'aptly',version:VERSION});
+ const annotations={readOnlyHint:mode==='fixture',destructiveHint:false,idempotentHint:true,openWorldHint:mode==='decisions'};
+ server.registerTool('get_routing_capabilities',{
+  description:'Antigravity advisory profiles and budget limits. No provider call.',annotations:{...annotations,readOnlyHint:true,openWorldHint:false},inputSchema:{},
+ },async()=>content({
+  ...router.capabilities(),provider:mode,client:'antigravity',candidate_status:candidateStatus,credential_status:credentialStatus,
+  model_information:{selection:'agy_cli_model_argument',account_access_verified:false,native_subagent_application:false},
+  budget_configuration:{...budget,zero_ceiling_means_unlimited:true,settings_require_mcp_restart:true,cost_guard:'local_estimate_not_billing_cap'},
+  runtime_diagnostics:{version:VERSION},
+ }));
+ server.registerTool('recommend_agent',{
+  description:'Recommend an allowlisted model ID for manual agy --model selection using a bounded task description. Advisory only. ' +
+   (mode==='decisions'
+    ? 'Sends request_id as X-Client-Request-Id and sends client, task.summary, task.operation, task.context_sufficient, and candidate profile IDs and descriptions in the body to the OpenAI Decisions API. Use an opaque ID free of sensitive information. Calls may incur a charge.'
+    : 'Uses local fixture rules.'),
+  annotations,inputSchema:{request_id:z.string().min(1).max(96),client:z.literal('antigravity'),task:taskSchema,eligible_profile_ids:z.array(z.string()).min(1).max(20).optional(),constraints:constraintsSchema.optional()},
+ },async(input,extra)=>content({...await router.advise(input,extra.signal),provider:mode}));
+ return server;
+}
+
+export function createServer({env:inputEnv=process.env,advisoryClient}:ServerOptions={}) {
+ if(advisoryClient==='antigravity')return createAntigravityServer(inputEnv);
  const codexBound=inputEnv.APTLY_HOOK_POLICY_PATH===CODEX_HOME_POLICY_SOURCE;
  const policySourceKind=codexBound?'codex_home':inputEnv.APTLY_HOOK_POLICY_PATH===undefined?'unconfigured':'fixed';
  const env={...inputEnv,APTLY_HOOK_POLICY_PATH:resolvePolicySource(inputEnv.APTLY_HOOK_POLICY_PATH,inputEnv)};
@@ -172,7 +198,7 @@ export function createServer({env:inputEnv=process.env}:{env?:NodeJS.ProcessEnv}
  });
  return server;
 }
-export async function serve(options?:{env?:NodeJS.ProcessEnv}){const server=createServer(options);await server.connect(new StdioServerTransport());return server;}
+export async function serve(options?:ServerOptions){const server=createServer(options);await server.connect(new StdioServerTransport());return server;}
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  try{await serve();}catch{process.stderr.write('aptly: server_configuration_error\n');process.exitCode=1;}
 }
