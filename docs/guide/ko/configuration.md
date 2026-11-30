@@ -11,6 +11,7 @@
 - [키와 재시작](#guide-keys-and-restart)
 - [stable 실행기](#guide-stable-launcher)
 - [모델 후보](#guide-models-and-environment)
+- [Antigravity CLI 모델과 등급](#guide-antigravity-models-and-tiers)
 
 <a id="guide-host-config-locations"></a>
 
@@ -132,5 +133,23 @@ MCP의 `env` 값은 문자열이므로 후보 배열도 JSON 문자열로 전달
 미지정이면 위 기본값, `[]`이면 해당 호스트의 추천을 비활성화합니다. 빈 문자열·중복·지원하지 않는 모델·잘못된 JSON은 오류입니다. `CLAUDE_MODELS`·`CODEX_MODELS`도 별칭으로 지원하지만 같은 제공사의 기본 이름과 별칭을 동시에 설정하면 오류입니다. 후보 설정은 기존 선택을 덮어쓰거나 계정의 모델 접근 권한을 인증하지 않습니다.
 
 `set default`는 기존 후보·별칭·전달 선언을 보존하고 없는 모델군에만 기본값을 추가합니다. Codex의 상속 후보가 현재 CLI에 보이지 않아도 덮어쓰지 않습니다. 최종 후보는 MCP 재시작 후 확인하십시오.
+
+<a id="guide-antigravity-models-and-tiers"></a>
+
+## Antigravity CLI 모델과 등급
+
+아래 모델 ID는 직접 추천을 설정할 때 사용할 수 있는 후보입니다. 자동 Hook은 모델과 추론 강도가 지정되지 않은 내장 `self`의 단일 호출에 등급을 전달합니다. Antigravity가 해당 등급의 실제 실행 모델을 결정합니다.
+
+| 작업 등급 | 직접 추천 모델 ID | 자동 Hook이 전달하는 등급 | 대표 작업 |
+|---|---|---|---|
+| simple | `gemini-4-hydrogen-medium` | `flash_lite` | 로그 요약·정보 추출·형식 변환 |
+| routine | `gemini-4-carbon-medium` | `flash` | 번역·범위가 명확한 구현·일반 코드 리뷰 |
+| deep | `gemini-4-neon-medium` | `pro` | 의존성 분석·복합 디버깅·심층 PR 리뷰 |
+
+여러 제약이나 미묘한 실패 조건을 함께 분석해야 한다면 직접 추천 후보에 `gemini-4-neon-high`를 추가할 수 있습니다.
+
+`agy models`에서 계정으로 사용할 수 있는 모델을 확인하고, 직접 추천에 쓸 ID만 워크스페이스 MCP 설정의 `APTLY_ANTIGRAVITY_MODELS`에 넣으십시오. 목록을 생략하거나 `[]`로 두면 직접 추천 후보가 비어 있습니다. Hook 자동 적용은 워크스페이스별로 따로 켜십시오.
+
+[직접 추천 설정](advanced.md#guide-antigravity-advisory) · [Hook 자동 적용 설정](advanced.md#guide-antigravity-hook)
 
 [설치](installation.md) · [문제 해결](troubleshooting.md) · [가이드 목차](../ko.md)

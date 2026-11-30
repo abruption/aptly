@@ -11,6 +11,7 @@
 - [Keys and restarting](#guide-keys-and-restart)
 - [Stable launcher](#guide-stable-launcher)
 - [Model candidates](#guide-models-and-environment)
+- [Antigravity CLI models and tiers](#guide-antigravity-models-and-tiers)
 
 <a id="guide-host-config-locations"></a>
 
@@ -132,5 +133,23 @@ MCP `env` values are strings, so pass candidate arrays as JSON strings.
 When omitted, the defaults above apply; `[]` disables recommendations for that host. Empty strings, duplicates, unsupported models, and invalid JSON are errors. `CLAUDE_MODELS` and `CODEX_MODELS` are aliases, but setting both the primary name and alias for one provider is an error. Candidate settings do not overwrite existing selections or verify account access to models.
 
 `set default` preserves existing candidates, aliases, and pass-through declarations and adds defaults only for missing model families. It does not overwrite inherited Codex candidates even if the current CLI cannot see them. Check final candidates after restarting MCP.
+
+<a id="guide-antigravity-models-and-tiers"></a>
+
+## Antigravity CLI models and tiers
+
+Use the model IDs below when configuring direct recommendations. The automatic Hook passes a tier to a single built-in `self` call with model and reasoning effort unset. Antigravity resolves the tier to the model that runs.
+
+| Task level | Model ID for direct recommendations | Tier passed by the Hook | Example tasks |
+|---|---|---|---|
+| simple | `gemini-4-hydrogen-medium` | `flash_lite` | Log summaries, data extraction, and formatting |
+| routine | `gemini-4-carbon-medium` | `flash` | Translation, scoped implementation, and routine code review |
+| deep | `gemini-4-neon-medium` | `pro` | Dependency analysis, complex debugging, and in-depth PR review |
+
+Add `gemini-4-neon-high` as an optional candidate for direct recommendations when the task calls for reasoning across interacting constraints or subtle failure modes.
+
+Run `agy models` to see which models your account can use. Add the IDs you want to use for direct recommendations to `APTLY_ANTIGRAVITY_MODELS` in the workspace MCP configuration. Omitting the list or setting it to `[]` leaves the candidate list empty. Enable the automatic Hook separately for each workspace.
+
+[Set up direct recommendations](advanced.md#guide-antigravity-advisory) · [Set up automatic tier selection](advanced.md#guide-antigravity-hook)
 
 [Installation](installation.md) · [Troubleshooting](troubleshooting.md) · [Guide contents](../en.md)

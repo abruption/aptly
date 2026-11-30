@@ -11,6 +11,7 @@
 - [キーと再起動](#guide-keys-and-restart)
 - [stable ランチャー](#guide-stable-launcher)
 - [候補モデル](#guide-models-and-environment)
+- [Antigravity CLI のモデルとティア](#guide-antigravity-models-and-tiers)
 
 <a id="guide-host-config-locations"></a>
 
@@ -132,5 +133,23 @@ MCP の `env` 値は文字列のため、候補配列も JSON 文字列で渡し
 未指定なら上記の既定値、`[]` ならそのホストの推薦を無効にします。空文字列・重複・非対応モデル・不正な JSON はエラーです。`CLAUDE_MODELS`・`CODEX_MODELS` も別名として対応しますが、同じ提供元の基本名と別名を同時に設定するとエラーです。候補設定は既存の選択を上書きせず、アカウントのモデルアクセス権限を認証しません。
 
 `set default` は既存の候補・別名・受け渡し宣言を保持し、不足するモデル群にのみ既定値を追加します。Codex の継承候補が現在の CLI に見えなくても上書きしません。最終候補は MCP の再起動後に確認してください。
+
+<a id="guide-antigravity-models-and-tiers"></a>
+
+## Antigravity CLI のモデルとティア
+
+以下のモデル ID は、直接推薦を設定するときの候補です。モデルと推論強度が未指定の組み込み `self` の単一呼び出しには、フックがティアを渡します。そのティアに応じて、Antigravity が実行モデルを決定します。
+
+| タスクのレベル | 直接推薦のモデル ID | フックが渡すティア | タスクの例 |
+|---|---|---|---|
+| simple | `gemini-4-hydrogen-medium` | `flash_lite` | ログの要約、情報の抽出、形式変換 |
+| routine | `gemini-4-carbon-medium` | `flash` | 翻訳、範囲が明確な実装、通常のコードレビュー |
+| deep | `gemini-4-neon-medium` | `pro` | 依存関係の分析、複雑なデバッグ、詳細な PR レビュー |
+
+複数の制約が絡む場合や、見落としやすい障害の条件を分析する場合は、`gemini-4-neon-high` を直接推薦の候補に追加できます。
+
+`agy models` でアカウントが利用できるモデルを確認し、直接推薦に使う ID をワークスペースの MCP 設定にある `APTLY_ANTIGRAVITY_MODELS` に追加してください。リストを省略するか `[]` にすると、直接推薦の候補は空になります。フックによる自動選択は、ワークスペースごとに別途有効にしてください。
+
+[直接推薦の設定](advanced.md#guide-antigravity-advisory) · [ティアの自動選択の設定](advanced.md#guide-antigravity-hook)
 
 [インストール](installation.md) · [トラブルシューティング](troubleshooting.md) · [ガイド目次](../ja.md)
