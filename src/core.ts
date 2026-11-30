@@ -4,6 +4,7 @@ import { isRecord, errorCode } from './types.ts';
 import { builtInProfiles, resolveCatalog, isSupportedProfile } from './catalog.ts';
 import { acquireLedgerLock } from './ledger-lock.ts';
 import { isAntigravityProfile } from './antigravity-catalog.ts';
+import type { AntigravityScope } from './antigravity-catalog.ts';
 import { defaultBudgetLimits } from './budget.ts';
 import type { BudgetLimits } from './budget.ts';
 import type { LedgerLock } from './ledger-lock.ts';
@@ -18,7 +19,7 @@ export const defaultPolicy: Readonly<RoutingPolicy> = Object.freeze<RoutingPolic
   profile_descriptions: Object.freeze(defaultCatalog.descriptions),
 });
 interface LedgerRecord { digest: string; state: 'complete' | 'unknown'; result?: RoutingResult; }
-type AdvisoryScope = 'antigravity';
+type AdvisoryScope = AntigravityScope;
 interface LedgerState { version: 1; scope?: AdvisoryScope; calls: number; estimated_usd: number; days: Record<string, number>; requests: Record<string, LedgerRecord>; }
 interface RouterOptions { policy?: RoutingPolicy; provider?: RoutingProvider; ledgerPath?: string; budgetConfigurable?: boolean; advisoryScope?: AdvisoryScope; }
 type Metadata = Pick<RoutingResult, 'latency_ms' | 'confidence' | 'usage'>;
@@ -50,7 +51,7 @@ const legacyStoredProfiles: readonly Profile[] = [
   {id:'claude-deep',client:'claude',model:'sonnet'},
 ];
 function isStoredProfile(value: unknown, scope?: AdvisoryScope): value is Profile {
-  if (scope === 'antigravity') return isAntigravityProfile(value);
+  if (scope) return isAntigravityProfile(value, scope);
   if (isSupportedProfile(value)) return true;
   if (!isRecord(value) || Object.getOwnPropertySymbols(value).length) return false;
   const descriptors=Object.getOwnPropertyDescriptors(value);
@@ -67,7 +68,7 @@ const outcomeReasons: Record<RoutingStatus, readonly string[]> = {
   unavailable: ['budget_exhausted'],
 };
 const isClient = (value: unknown, scope?: AdvisoryScope): value is RecommendationClient =>
-  scope === 'antigravity' ? value === 'antigravity' : value === 'codex' || value === 'claude';
+  scope ? value === 'antigravity' : value === 'codex' || value === 'claude';
 const preservedFields = ['model_pinned', 'effort_pinned', 'role_pinned', 'fork_inherits'] as const;
 
 export function validateStoredOutcome(result: unknown, scope?: AdvisoryScope): asserts result is RoutingResult {
@@ -122,7 +123,7 @@ export class Router {
     if (!Array.isArray(policy.profiles) || policy.profiles.length > 20 || policy.profiles.some(p => !p || typeof p !== 'object') || new Set(policy.profiles.map(p => p.id)).size !== policy.profiles.length) throw new Error('invalid_policy');
     for (const p of policy.profiles) {
       if (!keysOnly(p, ['id', 'client', 'model', 'reasoning_effort']) || typeof p.id !== 'string' || !/^[a-z0-9-]{1,64}$/.test(p.id) ||
-        !(advisoryScope === 'antigravity' ? isAntigravityProfile(p) : isSupportedProfile(p)) || (p.client === 'claude' && own(p, 'reasoning_effort'))) throw new Error('invalid_policy');
+        !(advisoryScope ? isAntigravityProfile(p, advisoryScope) : isSupportedProfile(p)) || (p.client === 'claude' && own(p, 'reasoning_effort'))) throw new Error('invalid_policy');
     }
     if (policy.profile_descriptions !== undefined && (!isRecord(policy.profile_descriptions) || Object.entries(policy.profile_descriptions).some(([id,value]) => !/^[a-z0-9-]{1,64}$/.test(id) || typeof value!=='string' || !value.trim() || Buffer.byteLength(value)>2400))) throw new Error('invalid_policy');
     this.provider = provider; this.ledgerPath = ledgerPath; this.state = empty(advisoryScope); this.active = 0;

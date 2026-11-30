@@ -12,7 +12,7 @@
 
 </div>
 
-Claude Code・Codex のサブエージェントにモデルと推論強度を推薦します。タスクの要約を OpenAI Decisions API に送信し、明示されたモデル・推論強度・実行権限は保持します。
+Claude Code と Codex のサブエージェントにモデルと推論強度を、Antigravity CLI にはモデルと実行ティアを推薦します。タスクの要約を OpenAI Decisions API に送信し、明示されたモデル・推論強度・実行権限は保持します。
 
 ## クイックスタート
 
@@ -25,6 +25,8 @@ aptly set env OPENAI_API_KEY
 ```
 
 `set default` で送信範囲を選び、API キーは非表示入力で登録します。ホストを再起動した後、**Codex では `/hooks` で新しい Hook を確認・承認**してください。登録状況の確認方法は[インストールと設定の確認](docs/guide/ja/installation.md#guide-verify-setup)を参照してください。
+
+Antigravity CLI については、[ワークスペースの設定](docs/guide/ja/advanced.md#guide-antigravity-advisory)を参照してください。
 
 ## 更新
 

@@ -11,7 +11,7 @@
 - [Codex 示例](#guide-codex-configuration)
 - [Claude Code 示例](#guide-claude-configuration)
 - [直接推荐](#guide-direct-recommendations)
-- [Antigravity CLI 模型推荐（实验功能）](#guide-antigravity-advisory)
+- [Antigravity CLI 模型推荐](#guide-antigravity-advisory)
 - [为不透明调用提供明确说明（0.1.4 起）](#guide-explicit-spawn-context)
 - [补充上下文后重新推荐（0.1.5 起）](#guide-context-retry)
 - [准备单独的独立委派（0.1.6 起）](#guide-fresh-delegation)
@@ -126,7 +126,7 @@ fixture 无需密钥、网络或执行子代理，即可返回本地模拟结果
 
 <a id="guide-antigravity-advisory"></a>
 
-## Antigravity CLI 模型推荐（实验功能）
+## Antigravity CLI 模型推荐
 
 将下方条目添加到可信工作区的 `.agents/mcp_config.json` 中。把 `command` 替换为已安装的 `aptly` 可执行文件的绝对路径，并仅保留 `agy models` 列出的候选模型。
 
@@ -172,6 +172,37 @@ fixture 无需密钥、网络或执行子代理，即可返回本地模拟结果
 Aptly 调用 OpenAI Decisions API 获取推荐时可能产生费用。Aptly 通过 `X-Client-Request-Id` 请求头将 `request_id` 发送给 OpenAI Decisions API。请求正文包含 `client`、`task.summary`、`task.operation`、`task.context_sufficient` 以及候选模型配置的 ID 和说明。请使用不含敏感信息的随机 ID，并且仅对输入相同的请求复用该 ID。安装或配置服务器不会发起分类请求。请参阅[发送的内容](transmission.md#guide-transmission-limits)。
 
 [Antigravity MCP](https://antigravity.google/docs/mcp?tab=cli) · [Permissions](https://antigravity.google/docs/cli-permissions)
+
+<a id="guide-antigravity-hook"></a>
+
+### Antigravity CLI 自动应用档位
+
+自动应用按工作区启用。请将以下 Hook 添加到可信工作区的 `.agents/hooks.json`。如果 Antigravity CLI 无法通过 `PATH` 找到 `aptly`，请使用可执行文件的绝对路径。
+
+```json
+{
+  "aptly-antigravity": {
+    "PreToolUse": [
+      {
+        "matcher": "^invoke_subagent$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "aptly antigravity-hook",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+从工作区根目录启动 Antigravity CLI 时，请将该目录的绝对路径赋给 `APTLY_ANTIGRAVITY_AUTO_WORKSPACE`。使用 Decisions 时，请在同一启动环境中设置 `ROUTER_PROVIDER=decisions`、私有的 `APTLY_ANTIGRAVITY_STATE_DIR` 和 `OPENAI_API_KEY`。请通过启动环境提供密钥，不要将其写入 Hook 配置或命令参数。可用 `ROUTER_PROVIDER=fixture` 在本地检查 Hook。重启 Antigravity CLI 后，在 `/hooks` 中检查注册状态。Hook 事件中的工作目录和单个工作区都必须与所设置的根目录一致。
+
+支持以非嵌套参数单次调用内置 `self` 子代理，且调用未指定模型或推理强度。Hook 将 `Model` 设为 `flash_lite`、`flash` 或 `pro`。实际运行的模型由 Antigravity 决定。Hook 保留明确指定的选项，并在输入无法确认或推荐不可用时由宿主按原调用参数检查权限并继续。
+
+在 Decisions 模式下，Hook 将符合长度限制的子任务 `Prompt` 用作任务描述。请求还包含客户端、任务类型、上下文是否充分、候选档位及说明，以及经过哈希处理的请求 ID。自动推荐与直接推荐分别记录请求历史和预算。请在已获批准的工作区中启用，并检查子任务提示是否包含敏感信息。要停用自动应用，请取消设置 `APTLY_ANTIGRAVITY_AUTO_WORKSPACE`，然后重启 Antigravity CLI。
 
 <a id="guide-explicit-spawn-context"></a>
 
