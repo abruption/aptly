@@ -12,7 +12,7 @@
 
 </div>
 
-为 Claude Code 和 Codex 子代理推荐模型与推理强度。Aptly 将任务摘要发送给 OpenAI Decisions API，并保留明确指定的模型、推理强度和执行权限。
+为 Claude Code 和 Codex 子代理推荐模型与推理强度，为 Antigravity CLI 推荐模型和运行档位。Aptly 将任务摘要发送给 OpenAI Decisions API，并保留明确指定的模型、推理强度和执行权限。
 
 ## 快速开始
 
@@ -25,6 +25,8 @@ aptly set env OPENAI_API_KEY
 ```
 
 请在 `set default` 中选择传输范围，并通过隐藏输入注册 API 密钥。重启宿主后，**请在 Codex 的 `/hooks` 中审核并批准新 Hook**。如需检查注册状态，请参阅[安装与设置验证](docs/guide/zh-CN/installation.md#guide-verify-setup)。
+
+如需使用 Antigravity CLI，请参阅[工作区设置](docs/guide/zh-CN/advanced.md#guide-antigravity-advisory)。
 
 ## 更新
 

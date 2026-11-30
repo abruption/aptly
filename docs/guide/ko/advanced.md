@@ -11,7 +11,7 @@
 - [Codex 예제](#guide-codex-configuration)
 - [Claude Code 예제](#guide-claude-configuration)
 - [직접 추천](#guide-direct-recommendations)
-- [Antigravity CLI 모델 추천 (실험 기능)](#guide-antigravity-advisory)
+- [Antigravity CLI 모델 추천](#guide-antigravity-advisory)
 - [불투명 호출에 명시적 설명 전달 (0.1.4부터)](#guide-explicit-spawn-context)
 - [맥락 보충 후 재추천 (0.1.5부터)](#guide-context-retry)
 - [상속 추천에서 별도 독립 위임 준비 (0.1.6부터)](#guide-fresh-delegation)
@@ -126,7 +126,7 @@ fixture는 키·네트워크·자식 실행 없이 로컬 규칙으로 생성한
 
 <a id="guide-antigravity-advisory"></a>
 
-## Antigravity CLI 모델 추천 (실험 기능)
+## Antigravity CLI 모델 추천
 
 Antigravity CLI용 추천을 사용하려면 신뢰하는 워크스페이스의 `.agents/mcp_config.json`에 아래 서버를 추가하십시오. `command`는 설치된 `aptly` 실행 파일의 절대 경로로 바꾸고, `agy models`에 표시되는 후보만 남기십시오.
 
@@ -172,6 +172,37 @@ Decisions API를 사용하려면 `ROUTER_PROVIDER`를 `decisions`로 바꾸고 `
 Aptly가 추천을 위해 OpenAI Decisions API를 호출하면 비용이 발생할 수 있습니다. Aptly는 OpenAI Decisions API에 `request_id`를 `X-Client-Request-Id` 헤더로 보냅니다. 본문에는 `client`, `task.summary`, `task.operation`, `task.context_sufficient`와 후보 프로필의 ID 및 설명이 들어갑니다. 민감한 정보가 담기지 않은 무작위 ID를 사용하고, 입력이 같은 요청에만 ID를 재사용하십시오. 서버를 설치하거나 설정하는 것만으로는 분류 요청을 보내지 않습니다. [전송 항목](transmission.md#guide-transmission-limits)을 참고하십시오.
 
 [Antigravity MCP](https://antigravity.google/docs/mcp?tab=cli) · [Permissions](https://antigravity.google/docs/cli-permissions)
+
+<a id="guide-antigravity-hook"></a>
+
+### Antigravity CLI 자동 티어 적용
+
+자동 적용은 워크스페이스별로 켭니다. 신뢰하는 워크스페이스의 `.agents/hooks.json`에 아래 Hook을 추가하십시오. `aptly`가 Antigravity CLI의 `PATH`에 없으면 실행 파일의 절대 경로를 사용하십시오.
+
+```json
+{
+  "aptly-antigravity": {
+    "PreToolUse": [
+      {
+        "matcher": "^invoke_subagent$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "aptly antigravity-hook",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+워크스페이스 루트에서 Antigravity CLI를 시작할 때 `APTLY_ANTIGRAVITY_AUTO_WORKSPACE`에 해당 루트의 절대 경로를 지정하십시오. Decisions를 쓰려면 같은 실행 환경에서 `ROUTER_PROVIDER=decisions`, 비공개 `APTLY_ANTIGRAVITY_STATE_DIR`, `OPENAI_API_KEY`도 설정하십시오. 키는 실행 환경에서 전달하고 Hook 설정 파일과 명령 인자에서 제외하십시오. `ROUTER_PROVIDER=fixture`는 로컬에서 Hook을 점검할 때 사용할 수 있습니다. Antigravity CLI를 다시 시작하고 `/hooks`에서 등록을 확인하십시오. Hook 이벤트의 작업 디렉터리와 단일 워크스페이스가 설정한 루트와 일치해야 합니다.
+
+모델과 추론 강도가 지정되지 않은 내장 `self` 에이전트의 단일 호출을 지원합니다. 이 호출은 인자가 중첩되지 않는 형식입니다. Hook은 `Model`에 `flash_lite`, `flash`, `pro` 중 하나를 설정합니다. 실제 모델은 Antigravity가 결정합니다. 명시한 선택을 보존하며, 입력 형식을 확인할 수 없거나 추천을 받지 못하면 호스트가 기존 인자로 권한을 확인하고 계속 진행합니다.
+
+Decisions 모드에서는 길이 제한을 충족하는 자식의 `Prompt`를 작업 설명으로 사용합니다. 요청에 클라이언트, 작업 종류, 문맥 충분성 표시, 티어 후보와 설명, 해시로 만든 요청 ID가 포함됩니다. 요청 기록과 예산은 직접 추천과 별도로 관리합니다. 승인된 워크스페이스에서만 활성화하고 민감한 내용이 자식 프롬프트에 포함되는지 확인하십시오. 자동 적용을 끄려면 `APTLY_ANTIGRAVITY_AUTO_WORKSPACE`를 해제한 뒤 Antigravity CLI를 다시 시작하십시오.
 
 <a id="guide-explicit-spawn-context"></a>
 

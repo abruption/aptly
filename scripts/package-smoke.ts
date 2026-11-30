@@ -54,6 +54,17 @@ try {
   const installedCli = join(prefix, 'node_modules', 'aptly', 'dist', 'bin', 'aptly.js');
   assert.equal(run(process.execPath, ['--no-experimental-strip-types', installedCli, '--version'], prefix).trim(), metadata.version);
   assert.ok(run(process.execPath, [installedCli, 'budget', '--help'], prefix).includes('budget status'));
+  const tierHook = spawnSync(process.execPath, [installedCli, 'antigravity-hook'], {
+    cwd: prefix, env: {...env, APTLY_ANTIGRAVITY_AUTO_WORKSPACE:prefix}, encoding:'utf8', timeout:10000,
+    input: JSON.stringify({
+      hookEventName:'PreToolUse', conversationId:'a542339e-5dbd-4893-beec-e466bf7272a1',
+      stepIdx:2, workspacePaths:[prefix], cwd:prefix,
+      toolCall:{name:'invoke_subagent',args:{TypeName:'self',Role:'Smoke test',Prompt:'Sort three synthetic numbers.'}},
+    }),
+  });
+  assert.ifError(tierHook.error);
+  assert.equal(tierHook.status,0,tierHook.stderr);
+  assert.deepEqual(JSON.parse(tierHook.stdout),{decision:'allow',overwrite:{Model:'flash_lite'}});
   // Exercise compiled read queries with a fresh HOME; never inspect the operator's account.
   for(const args of [['stats'],['set','transmission','--show'],['doctor']]){
     const unsupported=args[0]==='stats'&&process.platform==='win32';

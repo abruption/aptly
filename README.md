@@ -12,7 +12,7 @@
 
 </div>
 
-Claude Code·Codex 서브에이전트의 모델과 추론 강도를 추천합니다. 작업 요약을 OpenAI Decisions API로 보내며, 명시한 모델·추론 강도·실행 권한은 보존합니다.
+Claude Code·Codex에는 서브에이전트 모델과 추론 강도를, Antigravity CLI에는 모델과 실행 티어를 추천합니다. 작업 요약을 OpenAI Decisions API로 보내며, 명시한 모델·추론 강도·실행 권한은 보존합니다.
 
 ## 빠른 시작
 
@@ -25,6 +25,8 @@ aptly set env OPENAI_API_KEY
 ```
 
 `set default`에서 전송 범위를 선택하고 API 키는 숨김 입력으로 등록합니다. 호스트를 재시작한 뒤 **Codex는 `/hooks`에서 새 Hook을 검토·승인**하십시오. [설치·설정 확인](docs/guide/ko/installation.md#guide-verify-setup)에서 등록 상태를 점검할 수 있습니다.
+
+Antigravity CLI는 [워크스페이스 설정 안내](docs/guide/ko/advanced.md#guide-antigravity-advisory)를 참고하십시오.
 
 ## 업데이트
 

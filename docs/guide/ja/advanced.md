@@ -11,7 +11,7 @@
 - [Codex の例](#guide-codex-configuration)
 - [Claude Code の例](#guide-claude-configuration)
 - [直接推薦](#guide-direct-recommendations)
-- [Antigravity CLI のモデル推薦（試験機能）](#guide-antigravity-advisory)
+- [Antigravity CLI のモデル推薦](#guide-antigravity-advisory)
 - [不透明な呼び出しへの明示的な説明（0.1.4 以降）](#guide-explicit-spawn-context)
 - [文脈を補って再推薦する（0.1.5 以降）](#guide-context-retry)
 - [別の独立した委任を準備する（0.1.6 以降）](#guide-fresh-delegation)
@@ -126,7 +126,7 @@ fixture は、キー・ネットワーク・子エージェントの実行なし
 
 <a id="guide-antigravity-advisory"></a>
 
-## Antigravity CLI のモデル推薦（試験機能）
+## Antigravity CLI のモデル推薦
 
 信頼できるワークスペースの `.agents/mcp_config.json` に、以下のサーバーを追加してください。`command` をインストール済みの `aptly` 実行ファイルの絶対パスに置き換え、`agy models` に表示される候補だけを残してください。
 
@@ -172,6 +172,37 @@ Decisions API を使うには、`ROUTER_PROVIDER` を `decisions` に変更し�
 Aptly が推薦のために OpenAI Decisions API を呼び出すと、料金が発生することがあります。Aptly は `request_id` を `X-Client-Request-Id` ヘッダーに入れて OpenAI Decisions API に送信します。本文には `client`、`task.summary`、`task.operation`、`task.context_sufficient`、候補プロファイルの ID と説明が含まれます。機密情報を含まないランダムな ID を使い、同じ入力のリクエストにだけ再利用してください。サーバーをインストールまたは設定するだけでは、分類リクエストは送信されません。[送信する情報](transmission.md#guide-transmission-limits)を参照してください。
 
 [Antigravity MCP](https://antigravity.google/docs/mcp?tab=cli) · [Permissions](https://antigravity.google/docs/cli-permissions)
+
+<a id="guide-antigravity-hook"></a>
+
+### Antigravity CLI のティア自動適用
+
+自動適用はワークスペースごとに有効にします。信頼できるワークスペースの `.agents/hooks.json` に以下の Hook を追加してください。Antigravity CLI が `PATH` から `aptly` を見つけられない場合は、実行ファイルの絶対パスを指定してください。
+
+```json
+{
+  "aptly-antigravity": {
+    "PreToolUse": [
+      {
+        "matcher": "^invoke_subagent$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "aptly antigravity-hook",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+ワークスペースのルートで Antigravity CLI を起動するときに、`APTLY_ANTIGRAVITY_AUTO_WORKSPACE` にその絶対パスを設定してください。Decisions を使う場合は、同じ起動環境に `ROUTER_PROVIDER=decisions`、非公開の `APTLY_ANTIGRAVITY_STATE_DIR`、`OPENAI_API_KEY` も設定してください。キーは起動環境から渡し、Hook の設定やコマンド引数には含めないでください。ローカルで Hook を確認するには `ROUTER_PROVIDER=fixture` を使えます。Antigravity CLI を再起動し、`/hooks` で登録を確認してください。Hook イベントの作業ディレクトリと単一のワークスペースは、設定したルートと一致する必要があります。
+
+対象は、モデルと推論強度が未指定の、組み込み `self` エージェントをネストされていない引数で単独呼び出しする場合です。Hook は `Model` に `flash_lite`、`flash`、`pro` のいずれかを設定します。実行するモデルは Antigravity が決めます。明示した指定を保持し、入力を確認できない場合や推薦を取得できない場合はホストが元の引数で権限を確認して続行します。
+
+Decisions モードでは、長さの上限を満たす子の `Prompt` を作業の説明として使います。リクエストにはクライアント、作業の種類、文脈が十分かどうか、候補ティアと説明、ハッシュ化したリクエスト ID が含まれます。自動推薦と直接推薦のリクエスト履歴と予算は別々に管理されます。承認済みのワークスペースで有効にし、子のプロンプトに機密情報が含まれるか確認してください。自動適用を無効にするには、`APTLY_ANTIGRAVITY_AUTO_WORKSPACE` を解除し、Antigravity CLI を再起動してください。
 
 <a id="guide-explicit-spawn-context"></a>
 

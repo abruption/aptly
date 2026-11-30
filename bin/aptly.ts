@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { serve } from '../src/server.ts';
+import { runAntigravityHook } from '../src/antigravity-hook.ts';
 import { runtime } from '../src/runtime.ts';
 import { explainSettings } from '../src/inspect.ts';
 import { VERSION } from '../src/version.ts';
@@ -130,6 +131,14 @@ try {
    if(command==='setup'&&automatic&&result.status==='complete'&&result.clients.some(client=>client.transmission_review==='required'))process.stderr.write('Aptly transmission review pending. Run aptly set transmission --review in the intended host environment. No transmission choice was made by installation.\n');
    if(result.status==='partial'&&!automatic)process.exitCode=1;
  }
+ else if(command==='antigravity-hook'&&args.length===0){
+   const controller=new AbortController();
+   const abort=()=>controller.abort();
+   process.once('SIGINT',abort);
+   process.once('SIGTERM',abort);
+   try{process.stdout.write(JSON.stringify(await runAntigravityHook(controller.signal))+'\n');}
+   finally{process.removeListener('SIGINT',abort);process.removeListener('SIGTERM',abort);}
+ }
  else if(command==='serve'&&args.length===0)await serve();
  else if(command==='serve'&&args.length===2&&args[0]==='--client'&&args[1]==='antigravity')await serve({advisoryClient:'antigravity'});
  else if((command==='capabilities'||command==='catalog')&&args.length===0){const {router,mode,modelInfo,credentialStatus,disabledClients}=runtime();output({...router.capabilities(),provider:mode,credential_status:credentialStatus,model_information:{status:modelInfo.status,account_access_verified:false},disabled_clients:disabledClients});}
@@ -160,7 +169,7 @@ try {
  process.stderr.write('aptly: '+code+(budgetDetails.invalid_budget_keys?.length?' ['+budgetDetails.invalid_budget_keys.join(', ')+']':'')+(budgetDetails.budget_error?' ('+budgetDetails.budget_error+')':'')+'\n');process.exitCode=1;
 }
 finally {
- if(!process.exitCode&&!helpHandled&&!['stats','doctor'].includes(command)){
+ if(!process.exitCode&&!helpHandled&&!['stats','doctor','antigravity-hook'].includes(command)){
   try {
    const hint=await updateNotification({command,args,env:process.env,stdinIsTTY:!!process.stdin.isTTY,stderrIsTTY:!!process.stderr.isTTY,stdoutIsTTY:!!process.stdout.isTTY,currentVersion:VERSION});
    if(hint)process.stderr.write(hint+'\n');

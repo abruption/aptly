@@ -12,7 +12,7 @@
 
 </div>
 
-Aptly recommends models and reasoning effort for Claude Code and Codex subagents. It sends a task summary to the OpenAI Decisions API and preserves explicitly selected models, reasoning effort, and execution permissions.
+Aptly recommends subagent models and reasoning effort for Claude Code and Codex, and models and execution tiers for Antigravity CLI. It sends a task summary to the OpenAI Decisions API and preserves explicitly selected models, reasoning effort, and execution permissions.
 
 ## Quick start
 
@@ -25,6 +25,8 @@ aptly set env OPENAI_API_KEY
 ```
 
 Choose the transmission scope in `set default` and enter your API key through the hidden prompt. Restart the host, then **review and approve the new Hook in `/hooks` for Codex**. See [installation and setup verification](docs/guide/en/installation.md#guide-verify-setup) to check the registration.
+
+For Antigravity CLI, see [workspace setup](docs/guide/en/advanced.md#guide-antigravity-advisory).
 
 ## Update
 

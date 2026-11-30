@@ -11,7 +11,7 @@
 - [Codex example](#guide-codex-configuration)
 - [Claude Code example](#guide-claude-configuration)
 - [Direct recommendations](#guide-direct-recommendations)
-- [Antigravity CLI model recommendations (experimental)](#guide-antigravity-advisory)
+- [Antigravity CLI model recommendations](#guide-antigravity-advisory)
 - [Explicit description for opaque spawns (0.1.4+)](#guide-explicit-spawn-context)
 - [Retry with additional context (0.1.5+)](#guide-context-retry)
 - [Prepare a separate independent delegation (0.1.6+)](#guide-fresh-delegation)
@@ -126,7 +126,7 @@ The direct recommendation's `application: advisory_only` does not verify host se
 
 <a id="guide-antigravity-advisory"></a>
 
-## Antigravity CLI model recommendations (experimental)
+## Antigravity CLI model recommendations
 
 Add the entry below to `.agents/mcp_config.json` in a trusted workspace. Replace `command` with the absolute path to your installed `aptly` executable and retain only the candidates listed by `agy models`.
 
@@ -172,6 +172,37 @@ To use the Decisions API, set `ROUTER_PROVIDER` to `decisions` and set `APTLY_AN
 A `recommend_agent` call may incur a charge when it sends a request to OpenAI Decisions. Aptly sends `request_id` to the OpenAI Decisions API in the `X-Client-Request-Id` header. The body contains `client`, `task.summary`, `task.operation`, `task.context_sufficient`, and candidate profile IDs and descriptions. Use a random ID free of sensitive information and reuse it only with the same request input. Installing or configuring the server does not trigger classification. See [what Aptly sends](transmission.md#guide-transmission-limits).
 
 [Antigravity MCP](https://antigravity.google/docs/mcp?tab=cli) · [Permissions](https://antigravity.google/docs/cli-permissions)
+
+<a id="guide-antigravity-hook"></a>
+
+### Automatic tier selection for Antigravity CLI
+
+Enable automatic selection per workspace. Add the Hook below to `.agents/hooks.json` in a trusted workspace. If Antigravity CLI cannot find `aptly` on `PATH`, use the executable's absolute path.
+
+```json
+{
+  "aptly-antigravity": {
+    "PreToolUse": [
+      {
+        "matcher": "^invoke_subagent$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "aptly antigravity-hook",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+When starting Antigravity CLI from the workspace root, set `APTLY_ANTIGRAVITY_AUTO_WORKSPACE` to that absolute directory. For Decisions, also set `ROUTER_PROVIDER=decisions`, a private `APTLY_ANTIGRAVITY_STATE_DIR`, and `OPENAI_API_KEY` in the same launch environment. Supply the key through the launch environment and keep it out of the Hook configuration and arguments. Use `ROUTER_PROVIDER=fixture` to check the Hook locally. Restart Antigravity CLI and check the registration in `/hooks`. The working directory and single workspace reported by the Hook event must match the configured root.
+
+The Hook supports a single, flat invocation of the built-in `self` agent with model and effort unset. The Hook sets `Model` to one of `flash_lite`, `flash`, or `pro`. Antigravity resolves the model for that tier. The Hook preserves explicit choices and leaves the host to check permissions and proceed with the original arguments if it cannot verify the input or obtain a recommendation.
+
+In Decisions mode, the Hook uses the child's `Prompt` as the task description when it meets the length limit. The request includes the client, operation, context sufficiency flag, tier candidates and descriptions, and a hashed request ID. Automatic and direct recommendations have separate request history and budgets. Enable the Hook only for approved workspaces and check whether child prompts may contain sensitive information. To turn off automatic selection, unset `APTLY_ANTIGRAVITY_AUTO_WORKSPACE` and restart Antigravity CLI.
 
 <a id="guide-explicit-spawn-context"></a>
 
