@@ -1,5 +1,9 @@
 # npm OIDC 배포와 공개 준비
 
+## 0.2.1 릴리즈 준비
+
+[릴리즈 노트](release-notes/0.2.1.md)
+
 ## 0.2.0 게시와 검증
 
 [릴리즈 노트](release-notes/0.2.0.md) · [게시·출처 검증 기록](releases/0.2.0.md)
