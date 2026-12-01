@@ -295,6 +295,7 @@ function readStatisticsInternal(options:StatisticsOptions,filter:StatisticsFilte
    if(row.data.path){const key=pathKey(row.client,row.session,row.data.path);const set=delegationsByPath.get(key)??new Set<string>();set.add(row.id);delegationsByPath.set(key,set);}
    if(row.data.child){const set=delegationsByChild.get(row.data.child)??new Set<string>();set.add(row.id);delegationsByChild.set(row.data.child,set);}
   }
+  const hasOtherDelegation=(ids:Set<string>|undefined,currentId:string)=>ids!==undefined&&ids.size>(ids.has(currentId)?1:0);
   const today=new Date(now).toISOString().slice(0,10);
   for(const row of delegates){
    const d=row.data;if(!d.disposition||(filter.client&&filter.client!=='all'&&row.client!==filter.client)||(filter.today&&new Date(row.created).toISOString().slice(0,10)!==today))continue;
@@ -304,15 +305,16 @@ function readStatisticsInternal(options:StatisticsOptions,filter:StatisticsFilte
    const matches=d.child?(direct&&direct.client===row.client&&direct.session===row.session?[direct]:[]):d.path?childrenByPath.get(pathKey(row.client,row.session,d.path))??[]:[];
    const child=matches.length===1?matches[0]:undefined;
    // A reused canonical path or child cannot retroactively certify either call.
-   const contenders=new Set<string>();
-   const add=(ids:Set<string>|undefined)=>{for(const id of ids??[])if(id!==row.id)contenders.add(id);};
-   if(d.path)add(delegationsByPath.get(pathKey(row.client,row.session,d.path)));
-   if(d.child)add(delegationsByChild.get(d.child));
-   if(child){add(delegationsByChild.get(child.id));if(child.data.path)add(delegationsByPath.get(pathKey(row.client,row.session,child.data.path)));}
+   const competingDelegation=!!(
+    (d.path&&hasOtherDelegation(delegationsByPath.get(pathKey(row.client,row.session,d.path)),row.id))||
+    (d.child&&hasOtherDelegation(delegationsByChild.get(d.child),row.id))||
+    (child&&hasOtherDelegation(delegationsByChild.get(child.id),row.id))||
+    (child?.data.path&&hasOtherDelegation(delegationsByPath.get(pathKey(row.client,row.session,child.data.path)),row.id))
+   );
    const pathConflict=!!(d.path&&child?.data.path&&d.path!==child.data.path);
    const childPathAmbiguous=!!(child?.data.path&&(childrenByPath.get(pathKey(row.client,row.session,child.data.path))?.length??0)>1);
    const otherPathChild=!!(d.child&&d.path&&childrenByPath.get(pathKey(row.client,row.session,d.path))?.some(other=>other.id!==d.child));
-   const ambiguous=matches.length>1||contenders.size>0||pathConflict||childPathAmbiguous||otherPathChild;
+   const ambiguous=matches.length>1||competingDelegation||pathConflict||childPathAmbiguous||otherPathChild;
    const validEvidence=!ambiguous&&!d.conflict&&!!child&&!child.data.conflict&&child.data.complete===true&&!child.data.unknownModel&&!!child.data.models?.length;
    const state=modelState(d,child?.data,ambiguous,row.created,now);
    output[d.disposition][state]++;output.effort_actual_unknown++;

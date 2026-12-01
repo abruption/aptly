@@ -72,6 +72,30 @@ test('duplicate child identity and conflicting bridge never certify an execution
  assert.equal(readStatistics(o).model_observed,0);
  request(o,'same-child','gpt-6-luna','/root/conflict');assert.equal(readStatistics(o).auto.model_match,0);
 });
+test('a sole delegation outside the today filter can compete through an indirect child match',posix,t=>{
+ for(const hasContender of [false,true]){
+  let now=Date.UTC(2026,10,30,23,59);
+  const o=fixture(t,{now:()=>now});
+  if(hasContender){
+   recommend(o,'yesterday');
+   post(o,'yesterday','/root/other','shared-child');
+  }
+  now+=120000;
+  recommend(o,'today');
+  post(o,'today','/root/current');
+  request(o,'shared-child','gpt-6-luna','/root/current');
+
+  for(const today of [false,true]){
+   const r=readStatistics(o,{today});
+   const delegations=hasContender&&!today?2:1;
+   assert.equal(r.delegations,delegations);
+   assert.equal(r.auto.unknown,hasContender?delegations:0);
+   assert.equal(r.auto.model_match,hasContender?0:1);
+   assert.equal(r.model_observed,hasContender?0:1);
+   assert.equal(r.model_match_denominator,hasContender?0:1);
+  }
+ }
+});
 test('Claude completion is model-only, alias uncertain, modelsUsed changes remain visible',posix,t=>{
  const o=fixture(t);
  const rec=(tool,selected)=>recordStatisticsRecommendation(o,{client:'claude',sessionId:'claude-session',toolUseId:tool,disposition:'auto',expected:{profileId:'claude-simple',model:selected}});
