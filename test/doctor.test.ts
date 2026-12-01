@@ -22,6 +22,11 @@ function fixture(t,installed=true){
  return {home,options,config,ledger,modify,result};
 }
 const empty=()=>({version:1,calls:0,estimated_usd:0,days:{},requests:{}});
+const claudeConfigLimit=4*1024*1024;
+function claudeConfigAtSize(bytes:number){
+ const text=JSON.stringify({mcpServers:{aptly:{command:'synthetic-launcher'}},projects:{synthetic:'PRIVATE_CONFIG_SENTINEL'}});
+ return text+' '.repeat(bytes-Buffer.byteLength(text));
+}
 test('doctor completes genuine absence and never creates a state directory',posix,t=>{
  const f=fixture(t,false),before=tree(f.home),r=f.result();assert.equal(r.kind,'aptly-doctor');assert.equal(r.status,'complete');assert.ok(r.clients.every(c=>c.registration==='unconfigured'));assert.deepEqual(tree(f.home),before);
 });
@@ -72,6 +77,77 @@ test('forwarded values missing in CLI are unknown; codex-home selects CLI defaul
 test('Claude selected config home uses its separate MCP file location',posix,t=>{
  const f=fixture(t,false),dir=join(f.home,'claude-override'),opts={...f.options,env:{CLAUDE_CONFIG_DIR:dir},clients:['claude'] as ['claude']};assert.equal(setupHosts(opts).status,'complete');const r=collectDoctor(opts);assert.equal(r.status,'complete');assert.equal(r.clients[0].selected_home_source,'override');assert.equal(r.clients[0].registration,'standard_node_registration');
 });
+for(const homeSource of ['default','override'] as const)test(`doctor reads large Claude MCP JSON in the ${homeSource} home`,t=>{
+ const f=fixture(t,false),dir=homeSource==='override'?join(f.home,'selected'):f.home;
+ if(dir!==f.home)mkdirSync(dir,{mode:0o700});
+ const file=join(dir,'.claude.json');
+ const body=claudeConfigAtSize(homeSource==='default'?claudeConfigLimit:2_317_767);
+ writeFileSync(file,body,{mode:0o600});
+ const env=homeSource==='override'?{CLAUDE_CONFIG_DIR:dir}:{};
+ const result=collectDoctor({...f.options,clients:['claude'],env});
+ assert.equal(result.status,'complete');
+ assert.equal(result.clients[0].selected_home_source,homeSource);
+ assert.equal(result.clients[0].registration,'custom_or_remote_launcher');
+ assert.doesNotMatch(JSON.stringify(result),/PRIVATE_CONFIG_SENTINEL/);
+ assert.ok(!JSON.stringify(result).includes(f.home));
+ assert.ok(readFileSync(file,'utf8')===body);
+});
+for(const state of ['oversize','grow','replace'] as const)test(`doctor bounds Claude MCP JSON observation (${state})`,t=>{
+ const f=fixture(t,false),file=join(f.home,'.claude.json');
+ mkdirSync(join(f.home,'.codex'),{mode:0o700});
+ writeFileSync(f.config,'[mcp_servers.aptly]\ncommand="synthetic-launcher"\n');
+ const oversized=claudeConfigAtSize(claudeConfigLimit+1);
+ writeFileSync(file,state==='grow'?oversized.slice(0,-1):oversized,{mode:0o600});
+ const open=fs.openSync,size=QuerySnapshot.prototype.size;
+ let opened=false,observed=false;
+ (fs as any).openSync=(path,...args)=>{
+  if(path===file){opened=true;throw Error('oversized config must not be opened');}
+  return open(path,...args);
+ };
+ QuerySnapshot.prototype.size=function(path,options){
+  const bytes=size.call(this,path,options);
+  if(path===file&&!observed){
+   observed=true;
+   if(state==='replace')renameSync(file,file+'.old');
+   if(state!=='oversize'){
+    const fd=open(file,'w',0o600);
+    try{writeFileSync(fd,oversized);}finally{fs.closeSync(fd);}
+   }
+  }
+  return bytes;
+ };
+ syncBuiltinESMExports();
+ try{
+  const result=f.result();
+  assert.equal(observed,true);
+  assert.equal(opened,false);
+  assert.equal(result.status,'partial');
+  assert.equal(result.clients[0].status,'complete');
+  assert.equal(result.clients[0].registration,'custom_or_remote_launcher');
+  assert.equal(result.clients[1].status,'partial');
+  assert.equal(result.clients[1].code,state==='oversize'?'configuration_size_limit':'changed_during_observation');
+  assert.ok(!JSON.stringify(result).includes(f.home));
+  assert.doesNotMatch(JSON.stringify(result),/PRIVATE_CONFIG_SENTINEL|4194305/);
+ }finally{
+  fs.openSync=open;
+  QuerySnapshot.prototype.size=size;
+  syncBuiltinESMExports();
+ }
+ assert.ok(readFileSync(file,'utf8')===oversized);
+});
+test('existing Codex size and malformed or unsafe Claude configuration errors keep their codes',t=>{
+ const f=fixture(t,false),file=join(f.home,'.claude.json');
+ mkdirSync(join(f.home,'.codex'),{mode:0o700});
+ const codex='[mcp_servers.aptly]\ncommand="synthetic-launcher"\n';
+ writeFileSync(f.config,codex+' '.repeat(256*1024+1-Buffer.byteLength(codex)));
+ writeFileSync(file,'{');
+ let result=f.result();
+ assert.equal(result.clients[0].code,'configuration_observation_failed');
+ assert.equal(result.clients[1].code,'configuration_observation_failed');
+ unlinkSync(file);mkdirSync(file,{mode:0o700});
+ result=f.result();
+ assert.equal(result.clients[1].code,'configuration_observation_failed');
+});
 test('arbitrary SemVer suffix, inline key and private metadata never leak through output',posix,t=>{
  const f=fixture(t),pkg=join(f.home,'package');mkdirSync(join(pkg,'src'),{recursive:true});writeFileSync(join(pkg,'src/server.ts'),'throw Error("DO_NOT_EXECUTE")');writeFileSync(join(pkg,'package.json'),JSON.stringify({name:'aptly',version:'0.1.12-private_SENTINEL',description:f.home}));
  f.modify(e=>{e.args=[join(pkg,'src/server.ts')];e.env.OPENAI_API_KEY='SYNTHETIC_SECRET_SENTINEL';});const r=f.result(),text=JSON.stringify(r);assert.equal(r.status,'complete');assert.equal(r.clients[0].registered_package?.status,'unsupported_version_metadata');assert.doesNotMatch(text,/private_SENTINEL|SYNTHETIC_SECRET_SENTINEL/);assert.ok(!text.includes(f.home));
@@ -87,6 +163,8 @@ test('doctor CLI/help have no external calls, notifications, writes or credentia
  r=run(['doctor','--help']);assert.equal(r.status,0);assert.match(r.stdout,/aptly doctor/);assert.equal(r.stderr,'');
  for(const args of [['doctor','--bad'],['doctor','--client','bad'],['doctor','--client','codex','--client','all']]){r=run(args);assert.equal(r.status,1);assert.equal(r.stdout,'');assert.equal(r.stderr,'aptly: doctor_invalid_options\n');}
  unlinkSync(join(f.home,'.codex/hooks.json'));r=run(['doctor']);assert.equal(r.status,1);assert.equal(r.stderr,'');assert.equal(JSON.parse(r.stdout).status,'partial');
+ writeFileSync(join(f.home,'.claude.json'),claudeConfigAtSize(claudeConfigLimit+1));
+ r=run(['doctor','--client','claude']);assert.equal(r.status,1);assert.equal(r.stderr,'');assert.equal(JSON.parse(r.stdout).clients[0].code,'configuration_size_limit');
 });
 test('visible terminal passthrough values are not treated as future host configuration',posix,t=>{
  const f=fixture(t);f.modify(e=>{delete e.env.ROUTER_LEDGER_PATH;delete e.env.APTLY_HOOK_POLICY_PATH;e.env_vars=[...e.env_vars,'ROUTER_LEDGER_PATH','APTLY_HOOK_POLICY_PATH'];});
