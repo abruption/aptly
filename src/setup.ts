@@ -9,7 +9,7 @@ import { resolveCatalog } from './catalog.ts';
 import { budgetEnvironmentDefaults, budgetEnvironmentKeys, parseBudgetValue, resolveBudgetSettings, budgetErrorDetails } from './budget.ts';
 import { Router, defaultPolicy } from './core.ts';
 import { planStableRuntime, materializeStableRuntime, validateStableRegistration, stableReference, stableObserverCommand, type StableRuntimePlan, type StableRegistration, type ManagedLauncher } from './stable-runtime.ts';
-import { resolveHostPaths as resolved } from './host-paths.ts';
+import { HOST_CONFIGURATION_MAX_BYTES, resolveHostPaths as resolved } from './host-paths.ts';
 import { QuerySnapshot } from './query-snapshot.ts';
 import { loadAutomaticHookPolicy, queryAutomaticHookPolicy, effectiveTransmission, type AutoPolicy } from './automatic-hook.ts';
 import { assertPrivateStatePath } from './files.ts';
@@ -55,7 +55,7 @@ function read(path: string): { text: string | null; mode: number } {
   noSymlinks(path);
   try {
     const s = lstatSync(path);
-    if (!s.isFile() || s.size > 4 * 1024 * 1024) fail('unsafe_configuration_file');
+    if (!s.isFile() || s.size > HOST_CONFIGURATION_MAX_BYTES) fail('unsafe_configuration_file');
     return { text: readFileSync(path, 'utf8'), mode: s.mode & 0o777 };
   } catch (e: any) { if (e.code === 'ENOENT') return { text: null, mode: 0o600 }; throw e; }
 }

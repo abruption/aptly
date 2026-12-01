@@ -2,7 +2,7 @@
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { parse } from 'smol-toml';
-import { resolveHostPaths } from './host-paths.ts';
+import { HOST_CONFIGURATION_MAX_BYTES, resolveHostPaths } from './host-paths.ts';
 import { validateStableRegistration, stableRuntimeLimits, stableReference } from './stable-runtime.ts';
 import { QuerySnapshot } from './query-snapshot.ts';
 import { queryAutomaticHookPolicy, effectiveTransmission } from './automatic-hook.ts';
@@ -17,7 +17,7 @@ const unknown='unknown' as const;
 function fail(code:string):never {throw new Error(code);}
 const version=(value:unknown)=>typeof value==='string'&&/^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/.test(value)?value:null;
 const json=(bytes:Buffer)=>{const value:unknown=JSON.parse(bytes.toString('utf8'));if(!isRecord(value))fail('invalid_configuration');return value as Record<string,unknown>;};
-const observationCode=(error:unknown)=>error instanceof Error&&error.message==='concurrent_configuration_change'?'changed_during_observation':error instanceof Error&&['invalid_ledger','invalid_outcome','invalid_usage'].includes(error.message)?'invalid_ledger':error instanceof Error&&['stable_runtime_unverified','registered_node_missing','registered_package_missing','invalid_configuration','invalid_policy','invalid_policy_binding','missing_hook_registration','invalid_ledger_binding'].includes(error.message)?error.message:'configuration_observation_failed';
+const observationCode=(error:unknown)=>error instanceof Error&&error.message==='concurrent_configuration_change'?'changed_during_observation':error instanceof Error&&['invalid_ledger','invalid_outcome','invalid_usage'].includes(error.message)?'invalid_ledger':error instanceof Error&&['stable_runtime_unverified','registered_node_missing','registered_package_missing','invalid_configuration','configuration_size_limit','invalid_policy','invalid_policy_binding','missing_hook_registration','invalid_ledger_binding'].includes(error.message)?error.message:'configuration_observation_failed';
 
 /** No lock, load, state initialization, provider or filesystem mutation. */
 export function observeDoctorLedger(path:string,snapshot:QuerySnapshot) {
@@ -62,7 +62,11 @@ export function collectDoctor(options:DoctorOptions={}) {
   const snapshot=new QuerySnapshot(),started=performance.now();
   const base={client,selected_home_source:(client==='codex'?env.CODEX_HOME:env.CLAUDE_CONFIG_DIR)?'override':'default',connected_mcp_version:unknown,hook_trust:unknown,hook_execution:unknown,restart_required:unknown,retry_ticket_usage:unknown,credential_validity:unknown};
   try{
-   const paths=resolveHostPaths(options,client),bytes=snapshot.read(paths.mcpPath,{maxBytes:256*1024});
+   const paths=resolveHostPaths(options,client);
+   const maxBytes=client==='claude'?HOST_CONFIGURATION_MAX_BYTES:256*1024;
+   // Claude stores its MCP entry alongside other user-level state.
+   if(client==='claude'&&(snapshot.size(paths.mcpPath)??0)>maxBytes)fail('configuration_size_limit');
+   const bytes=snapshot.read(paths.mcpPath,{maxBytes});
    const config=bytes?(client==='codex'?parse(bytes.toString('utf8')):json(bytes)):{};
    const servers=config[client==='codex'?'mcp_servers':'mcpServers'];
    if(servers!==undefined&&!isRecord(servers))fail('invalid_configuration');
