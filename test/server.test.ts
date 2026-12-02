@@ -135,7 +135,7 @@ for(const mode of ['fixture','decisions'] as const)test(`native tools/list descr
  const decisions=mode==='decisions';
  const classification={...local,openWorldHint:decisions};
  const expected={
-  get_routing_capabilities:query,get_routing_precedence:query,get_spawn_routing_observation:query,
+  get_routing_capabilities:query,get_routing_precedence:query,get_spawn_routing_observation:{...local,destructiveHint:true},
   prepare_spawn_context:{...local,idempotentHint:true},cancel_spawn_context:{...local,destructiveHint:true,idempotentHint:true},
   prepare_fresh_delegation:local,recommend_agent:classification,retry_spawn_recommendation:classification,
   route_spawn_hook:{...classification,destructiveHint:true},
@@ -150,7 +150,14 @@ for(const mode of ['fixture','decisions'] as const)test(`native tools/list descr
   if(decisions)assert.match(description,external);
   else assert.doesNotMatch(description,/OpenAI Decisions API|incur a charge/);
  }
+ const recommendation=entries.get('recommend_agent')!.description!;
+ assert.match(recommendation,/Advisory only.*never inspects host settings, spawns, or authorizes an agent/);
+ if(decisions)for(const field of ['If dispatched','request_id as X-Client-Request-Id','client,','task.summary','task.operation','task.context_sufficient','candidate profile IDs and descriptions','opaque ID','local request ledger']){
+  assert.ok(recommendation.includes(field),'missing Decisions disclosure: '+field);
+ }
+ assert.match(entries.get('get_spawn_routing_observation')!.description!,/removes expired observations from the local cache/);
  const preparedContext=entries.get('prepare_spawn_context')!.description!;
+ assert.match(preparedContext,/No file fetching, execution or permission change/);
  assert.match(preparedContext,/cancel_spawn_context with the same event/);
  if(decisions)assert.match(preparedContext,/Registration is local.*subsequent Hook may send the description to the OpenAI Decisions API/);
  else assert.doesNotMatch(preparedContext,/OpenAI Decisions API/);

@@ -31,6 +31,7 @@ interface ServerOptions { env?: NodeJS.ProcessEnv; advisoryClient?: 'antigravity
 const localQuery={readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false};
 const localMutation={readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false};
 const decisionsCancellation=' A dispatched request and its local budget reservation can remain after cancellation. Its outcome may remain unknown (outcome_unknown).';
+const decisionsAdviceDisclosure=' If dispatched, the request sends request_id as X-Client-Request-Id and includes client, task.summary, task.operation, task.context_sufficient, and candidate profile IDs and descriptions in the body sent to the OpenAI Decisions API. Use an opaque ID free of sensitive information. Calls may incur a charge and update the local request ledger.'+decisionsCancellation;
 
 function createAntigravityServer(env: NodeJS.ProcessEnv) {
  const {router,mode,budget,candidateStatus,credentialStatus}=antigravityRuntime(env);
@@ -45,10 +46,8 @@ function createAntigravityServer(env: NodeJS.ProcessEnv) {
   runtime_diagnostics:{version:VERSION},
  }));
  server.registerTool('recommend_agent',{
-  description:'Recommend an allowlisted model ID for manual agy --model selection using a bounded task description. Advisory only. ' +
-   (mode==='decisions'
-    ? 'Sends request_id as X-Client-Request-Id and sends client, task.summary, task.operation, task.context_sufficient, and candidate profile IDs and descriptions in the body to the OpenAI Decisions API. Use an opaque ID free of sensitive information. Calls may incur a charge and update the local request ledger.'+decisionsCancellation
-    : 'Uses local fixture rules and may update the in-process request cache.'),
+  description:'Recommend an allowlisted model ID for manual agy --model selection using a bounded task description. Advisory only.'+
+   (mode==='decisions'?decisionsAdviceDisclosure:' Uses local fixture rules and may update the in-process request cache.'),
   annotations:recommendationAnnotations,inputSchema:{request_id:z.string().min(1).max(96),client:z.literal('antigravity'),task:taskSchema,eligible_profile_ids:z.array(z.string()).min(1).max(20).optional(),constraints:constraintsSchema.optional()},
  },async(input,extra)=>content({...await router.advise(input,extra.signal),provider:mode}));
  return server;
@@ -103,11 +102,11 @@ export function createServer({env:inputEnv=process.env,advisoryClient}:ServerOpt
    guarantee:{scope:'enabled_trusted_connected_supported_hook_only',missing_hook_detectable:false,unavailable_host_hook:'host_controls_fallback',eligible_defaults_failure:'deny_when_transmission_enabled',inherited_application:'defaults_deny_advisory_feedback',caller_recovery:'model_driven_not_guaranteed'}},
  });});
  server.registerTool('get_spawn_routing_observation',{
-  description:'Look up an exact spawn event OR a Hook-issued retry_id in this MCP process (128 calls, 10 minutes). Supply only {client,event} or only {retry_id}. Original preflight and context_retry outcome are separate; no provider call. Missing records never prove bypass; execution remains not_observed.',
-  annotations:localQuery,inputSchema:observationSchema
+  description:'Look up an exact spawn event OR a Hook-issued retry_id in this MCP process (128 calls, 10 minutes). Supply only {client,event} or only {retry_id}. The lookup removes expired observations from the local cache. Original preflight and context_retry outcome are separate; no provider call. Missing records never prove bypass; execution remains not_observed.',
+  annotations:{...localMutation,destructiveHint:true},inputSchema:observationSchema
  },async input=>content(input.retry_id!==undefined?observations.lookupRetry(input.retry_id):observations.lookup(input.client,input.event)));
  server.registerTool('prepare_spawn_context',{
-  description:'Register a bounded untrusted description for an exact upcoming spawn event in this MCP process for five minutes. Requires enabled automatic policy. The caller must know the real session/call IDs and exact original invocation; invented IDs do not connect to native Hooks. Revoke the pending description by calling cancel_spawn_context with the same event.'+
+  description:'Register a bounded untrusted description for an exact upcoming spawn event in this MCP process for five minutes. Requires enabled automatic policy. No file fetching, execution or permission change. The caller must know the real session/call IDs and exact original invocation; invented IDs do not connect to native Hooks. Revoke the pending description by calling cancel_spawn_context with the same event.'+
    (mode==='decisions'?' Registration is local. An eligible subsequent Hook may send the description to the OpenAI Decisions API.':' Registration is local and the fixture provider uses local rules.'),
   annotations:{...localMutation,idempotentHint:true},
   inputSchema:{...hookSchema,description:z.string().max(4000)}
@@ -124,8 +123,8 @@ export function createServer({env:inputEnv=process.env,advisoryClient}:ServerOpt
   annotations:{...localMutation,destructiveHint:true,idempotentHint:true},inputSchema:hookSchema
  },async({client,event})=>content(contexts.cancel(client,event)));
  server.registerTool('recommend_agent',{
-  description:'Recommend an allowlisted profile for a supplied task. The host handles execution and permissions. Optional constraints describe caller-declared choices to preserve; omitted flags leave host settings unknown. This call may update the local request cache and opt-in statistics.'+
-   (mode==='decisions'?' An eligible request may send a task summary to the OpenAI Decisions API and incur a charge.'+decisionsCancellation:' Uses local fixture rules.'),
+  description:'Recommend an allowlisted profile for a supplied task. Advisory only. This tool never inspects host settings, spawns, or authorizes an agent. Optional constraints describe caller-declared choices to preserve; omitted flags leave host settings unknown. This call may update the local request cache and opt-in statistics.'+
+   (mode==='decisions'?decisionsAdviceDisclosure:' Uses local fixture rules.'),
   annotations:classificationAnnotations,
   inputSchema:{request_id:z.string().min(1).max(96),client:z.enum(['codex','claude']),task:taskSchema,eligible_profile_ids:z.array(z.string()).min(1).max(20).optional(),constraints:constraintsSchema.optional()}
  },async (input,extra)=>{

@@ -253,7 +253,7 @@ test('the explicit stdio CLI exposes advisory tools only and keeps native schema
           assert.doesNotMatch(recommendation.description,/OpenAI Decisions API/);
           assert.equal(result.structuredContent.profile.model,hydrogen);
         } else {
-          for (const field of ['request_id as X-Client-Request-Id','client,','task.summary','task.operation','task.context_sufficient','candidate profile IDs and descriptions','OpenAI Decisions API','opaque ID','may incur a charge','local request ledger','budget reservation can remain after cancellation']) {
+          for (const field of ['If dispatched','request_id as X-Client-Request-Id','client,','task.summary','task.operation','task.context_sufficient','candidate profile IDs and descriptions','OpenAI Decisions API','opaque ID','may incur a charge','local request ledger','budget reservation can remain after cancellation']) {
             assert.ok(recommendation.description.includes(field), 'missing Decisions disclosure: '+field);
           }
           assert.equal(caps.credential_status,'not_configured');
