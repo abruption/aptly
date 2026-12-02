@@ -5,8 +5,9 @@ const event=()=>({hook_event_name:'PreToolUse',session_id:'synthetic-session',to
 const description='Review three synthetic merged worktrees. Return a cleanup plan, do not execute commands.';
 test('context association includes client, session, call and original invocation; duplicate registration is immutable',()=>{
  const contexts=new SpawnContexts(),ev=event();
- assert.equal(contexts.register('codex',ev,description,4000).status,'registered');
- assert.equal(contexts.register('codex',ev,description,4000).status,'registered');
+ const registered=contexts.register('codex',ev,description,4000);
+ assert.equal(registered.status,'registered');
+ assert.deepEqual(contexts.register('codex',ev,description,4000),registered);
  assert.equal(contexts.register('codex',ev,description+' More details.',4000).reason,'context_conflict');
  for(const patch of [{tool_input:{...ev.tool_input,model:'changed'}},{cwd:'/synthetic'},{tool_name:'collaborationspawn_agent'}]){
   assert.equal(contexts.lookup('codex',{...ev,...patch})?.reason,'context_mismatch');
@@ -32,7 +33,9 @@ test('expiry and cancellation retain tombstones; capacity never evicts an associ
  for(let i=1;i<128;i++)assert.equal(contexts.register('codex',{...ev,tool_use_id:String(i)},description,4000).status,'registered');
  assert.equal(contexts.register('codex',{...ev,tool_use_id:'overflow'},description,4000).reason,'context_capacity');
  assert.equal(contexts.cancel('codex',ev).status,'cancelled');
+ assert.equal(contexts.cancel('codex',ev).status,'cancelled');
  assert.equal(contexts.lookup('codex',ev).reason,'context_cancelled');
+ assert.equal(contexts.register('codex',ev,description,4000).reason,'context_cancelled');
 });
 
 test('prepared context accepts descriptive multilingual text but rejects padded vagueness', async () => {

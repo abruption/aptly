@@ -120,6 +120,49 @@ test('legacy MCP Hook preserves the invocation and distinguishes completed advic
   }
 });
 
+for(const mode of ['fixture','decisions'] as const)test(`native tools/list describes routing effects in ${mode} mode`,async t=>{
+ const dir=temporary(t);
+ const fetchMock=t.mock.method(globalThis,'fetch',async()=>{throw new Error('tools/list must not call a provider');});
+ const server=createServer({env:{ROUTER_PROVIDER:mode,ROUTER_LEDGER_PATH:resolve(dir,'ledger.json'),OPENAI_API_KEY:fakeKey}});
+ const client=new Client({name:'routing-tool-metadata-test',version:'1'});
+ const [left,right]=InMemoryTransport.createLinkedPair();
+ t.after(async()=>{await client.close();await server.close();});
+ await server.connect(right);await client.connect(left);
+ const {tools}=await client.listTools();
+ const entries=new Map(tools.map(tool=>[tool.name,tool]));
+ const query={readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false};
+ const local={readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false};
+ const decisions=mode==='decisions';
+ const classification={...local,openWorldHint:decisions};
+ const expected={
+  get_routing_capabilities:query,get_routing_precedence:query,get_spawn_routing_observation:query,
+  prepare_spawn_context:{...local,idempotentHint:true},cancel_spawn_context:{...local,destructiveHint:true,idempotentHint:true},
+  prepare_fresh_delegation:local,recommend_agent:classification,retry_spawn_recommendation:classification,
+  route_spawn_hook:{...classification,destructiveHint:true},
+ };
+ assert.deepEqual(Object.fromEntries(tools.map(({name,annotations})=>[name,annotations])),expected);
+ for(const [name,localEffect] of [
+  ['recommend_agent',/local request cache/],['retry_spawn_recommendation',/records the retry observation/],['route_spawn_hook',/evict older observations at capacity/],
+ ] as const){
+  const description=entries.get(name)!.description!;
+  assert.match(description,localEffect);
+  const external=/OpenAI Decisions API.*incur a charge.*budget reservation can remain after cancellation/;
+  if(decisions)assert.match(description,external);
+  else assert.doesNotMatch(description,/OpenAI Decisions API|incur a charge/);
+ }
+ const preparedContext=entries.get('prepare_spawn_context')!.description!;
+ assert.match(preparedContext,/cancel_spawn_context with the same event/);
+ if(decisions)assert.match(preparedContext,/Registration is local.*subsequent Hook may send the description to the OpenAI Decisions API/);
+ else assert.doesNotMatch(preparedContext,/OpenAI Decisions API/);
+ assert.match(entries.get('cancel_spawn_context')!.description!,/discard its stored description.*cannot be registered again/);
+ assert.match(entries.get('retry_spawn_recommendation')!.description!,/stop; do not create another ID/);
+ const fresh=entries.get('prepare_fresh_delegation')!.description!;
+ assert.match(fresh,/May write a local preparation record.*No classification or spawn/);
+ assert.match(fresh,/Never use for required\/unknown history or to bypass permissions/);
+ assert.match(fresh,/same valid retry ticket.*policy and profile checks/);
+ assert.equal(fetchMock.mock.callCount(),0);
+});
+
 test('actual stdio MCP: default fixture catalog, recommendation, cache and conservative Hook', { timeout: 15000 }, async () => {
   await withServer({}, async client => {
     const list = await client.listTools();

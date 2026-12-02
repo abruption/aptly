@@ -28,12 +28,16 @@ const content=(result:Record<string,unknown>):CallToolResult=>({content:[{type:'
 
 interface ServerOptions { env?: NodeJS.ProcessEnv; advisoryClient?: 'antigravity'; }
 
+const localQuery={readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false};
+const localMutation={readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false};
+const decisionsCancellation=' A dispatched request and its local budget reservation can remain after cancellation. Its outcome may remain unknown (outcome_unknown).';
+
 function createAntigravityServer(env: NodeJS.ProcessEnv) {
  const {router,mode,budget,candidateStatus,credentialStatus}=antigravityRuntime(env);
  const server=new McpServer({name:'aptly',version:VERSION});
- const annotations={readOnlyHint:mode==='fixture',destructiveHint:false,idempotentHint:true,openWorldHint:mode==='decisions'};
+ const recommendationAnnotations={...localMutation,openWorldHint:mode==='decisions'};
  server.registerTool('get_routing_capabilities',{
-  description:'Antigravity advisory profiles and budget limits. No provider call.',annotations:{...annotations,readOnlyHint:true,openWorldHint:false},inputSchema:{},
+  description:'Antigravity advisory profiles and budget limits. No provider call.',annotations:localQuery,inputSchema:{},
  },async()=>content({
   ...router.capabilities(),provider:mode,client:'antigravity',candidate_status:candidateStatus,credential_status:credentialStatus,
   model_information:{selection:'agy_cli_model_argument',account_access_verified:false,native_subagent_application:false},
@@ -43,9 +47,9 @@ function createAntigravityServer(env: NodeJS.ProcessEnv) {
  server.registerTool('recommend_agent',{
   description:'Recommend an allowlisted model ID for manual agy --model selection using a bounded task description. Advisory only. ' +
    (mode==='decisions'
-    ? 'Sends request_id as X-Client-Request-Id and sends client, task.summary, task.operation, task.context_sufficient, and candidate profile IDs and descriptions in the body to the OpenAI Decisions API. Use an opaque ID free of sensitive information. Calls may incur a charge.'
-    : 'Uses local fixture rules.'),
-  annotations,inputSchema:{request_id:z.string().min(1).max(96),client:z.literal('antigravity'),task:taskSchema,eligible_profile_ids:z.array(z.string()).min(1).max(20).optional(),constraints:constraintsSchema.optional()},
+    ? 'Sends request_id as X-Client-Request-Id and sends client, task.summary, task.operation, task.context_sufficient, and candidate profile IDs and descriptions in the body to the OpenAI Decisions API. Use an opaque ID free of sensitive information. Calls may incur a charge and update the local request ledger.'+decisionsCancellation
+    : 'Uses local fixture rules and may update the in-process request cache.'),
+  annotations:recommendationAnnotations,inputSchema:{request_id:z.string().min(1).max(96),client:z.literal('antigravity'),task:taskSchema,eligible_profile_ids:z.array(z.string()).min(1).max(20).optional(),constraints:constraintsSchema.optional()},
  },async(input,extra)=>content({...await router.advise(input,extra.signal),provider:mode}));
  return server;
 }
@@ -78,14 +82,14 @@ export function createServer({env:inputEnv=process.env,advisoryClient}:ServerOpt
   }catch{ /* Statistics never alter provider, budget, Hook output or execution. */ }
  };
 
- const annotations={readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:mode==='decisions'};
+ const classificationAnnotations={...localMutation,openWorldHint:mode==='decisions'};
  const evidence=(client:Client,event:Record<string,unknown>)=>{
   const config=loadConfiguration(env);
   const loaded=loadHostContext(config.context_path);
   const precedence=resolveProvenance({client,event,context:loaded.context});
   return {config,loaded,precedence};
  };
- server.registerTool('get_routing_capabilities',{description:'Advisory profile catalog, provider and local budget limits. No paid call.',annotations,inputSchema:{}},async()=>{
+ server.registerTool('get_routing_capabilities',{description:'Advisory profile catalog, provider and local budget limits. No paid call.',annotations:localQuery,inputSchema:{}},async()=>{
  const automatic=loadAutomaticHookPolicy(env.APTLY_HOOK_POLICY_PATH);
  return content({
   ...router.capabilities(),budget_configuration:{...budget,zero_ceiling_means_unlimited:true,settings_require_mcp_restart:true,cost_guard:'local_estimate_not_billing_cap'},provider:mode,hook_mode:loadConfiguration(env).mode,
@@ -100,11 +104,12 @@ export function createServer({env:inputEnv=process.env,advisoryClient}:ServerOpt
  });});
  server.registerTool('get_spawn_routing_observation',{
   description:'Look up an exact spawn event OR a Hook-issued retry_id in this MCP process (128 calls, 10 minutes). Supply only {client,event} or only {retry_id}. Original preflight and context_retry outcome are separate; no provider call. Missing records never prove bypass; execution remains not_observed.',
-  annotations:{...annotations,openWorldHint:false},inputSchema:observationSchema
+  annotations:localQuery,inputSchema:observationSchema
  },async input=>content(input.retry_id!==undefined?observations.lookupRetry(input.retry_id):observations.lookup(input.client,input.event)));
  server.registerTool('prepare_spawn_context',{
-  description:'Register a bounded untrusted description for an exact upcoming spawn event in this MCP process for five minutes. Requires enabled automatic policy. No provider call, file fetching, execution or permissions. The caller must know the real session/call IDs and exact original invocation; invented IDs do not connect to native Hooks.',
-  annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+  description:'Register a bounded untrusted description for an exact upcoming spawn event in this MCP process for five minutes. Requires enabled automatic policy. The caller must know the real session/call IDs and exact original invocation; invented IDs do not connect to native Hooks. Revoke the pending description by calling cancel_spawn_context with the same event.'+
+   (mode==='decisions'?' Registration is local. An eligible subsequent Hook may send the description to the OpenAI Decisions API.':' Registration is local and the fixture provider uses local rules.'),
+  annotations:{...localMutation,idempotentHint:true},
   inputSchema:{...hookSchema,description:z.string().max(4000)}
  },async({client,event,description},extra)=>{
   if(codexBound&&client!=='codex')return content({status:'rejected',reason:'policy_source_client_mismatch'});
@@ -115,11 +120,13 @@ export function createServer({env:inputEnv=process.env,advisoryClient}:ServerOpt
   return content(contexts.register(client,event,description,router.policy.max_summary_bytes));
  });
  server.registerTool('cancel_spawn_context',{
-  description:'Revoke one exact registered spawn context in this process. Does not cancel native execution or undo a provider request.',
-  annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},inputSchema:hookSchema
+  description:'Revoke one exact registered spawn context and discard its stored description. The cancelled event cannot be registered again in this process. Native execution and any provider request continue independently.',
+  annotations:{...localMutation,destructiveHint:true,idempotentHint:true},inputSchema:hookSchema
  },async({client,event})=>content(contexts.cancel(client,event)));
  server.registerTool('recommend_agent',{
-  description:'Recommend an allowlisted profile for a supplied task only; never inspects host settings, spawns, or authorizes an agent. Optional constraints describe caller-declared choices to preserve; omitted flags are not claims about current host settings. Decisions mode may incur a bounded classification request.',annotations,
+  description:'Recommend an allowlisted profile for a supplied task. The host handles execution and permissions. Optional constraints describe caller-declared choices to preserve; omitted flags leave host settings unknown. This call may update the local request cache and opt-in statistics.'+
+   (mode==='decisions'?' An eligible request may send a task summary to the OpenAI Decisions API and incur a charge.'+decisionsCancellation:' Uses local fixture rules.'),
+  annotations:classificationAnnotations,
   inputSchema:{request_id:z.string().min(1).max(96),client:z.enum(['codex','claude']),task:taskSchema,eligible_profile_ids:z.array(z.string()).min(1).max(20).optional(),constraints:constraintsSchema.optional()}
  },async (input,extra)=>{
   const result=await router.advise(input,extra.signal);
@@ -127,8 +134,9 @@ export function createServer({env:inputEnv=process.env,advisoryClient}:ServerOpt
   return content({...result,provider:mode});
  });
  server.registerTool('retry_spawn_recommendation',{
-  description:'Supply one bounded task description after an Aptly Hook returns needs_context and a retry_id. Use the same MCP process within five minutes; no native call IDs are needed. May make one paid classification; duplicate input reuses its request identity, changed input conflicts. Never spawns or changes history. If still needs_context/unavailable, stop; do not create another ID. A blocked spawn_application remains advisory. When next_call is supplied, required_fields and next_action describe only missing profile arguments. Apply them only under existing user/host permissions; if forbidden or unclear, stop and report. Existing-agent reuse is an alternative, not proof of applying this recommendation.',
-  annotations,inputSchema:{retry_id:z.string().regex(/^[a-f0-9]{64}$/),description:z.string().max(4000)}
+  description:'Supply one bounded task description after an Aptly Hook returns needs_context and a retry_id. Use the same MCP process within five minutes; no native call IDs are needed. This call records the retry observation and may update local statistics. Duplicate input reuses its request identity. Changed input conflicts. Never spawns or changes history. If still needs_context/unavailable, stop; do not create another ID. A blocked spawn_application remains advisory. When next_call is supplied, required_fields and next_action describe only missing profile arguments. Apply them only under existing user/host permissions; if forbidden or unclear, stop and report. Existing-agent reuse is an alternative, not proof of applying this recommendation.'+
+   (mode==='decisions'?' An eligible retry may send the description to the OpenAI Decisions API for one classification and incur a charge.'+decisionsCancellation:' Uses local fixture rules.'),
+  annotations:classificationAnnotations,inputSchema:{retry_id:z.string().regex(/^[a-f0-9]{64}$/),description:z.string().max(4000)}
  },async({retry_id,description},extra)=>{
   let result:Record<string,unknown>;
   try{result=await retries.retry(retry_id,description,extra.signal);}
@@ -138,21 +146,23 @@ export function createServer({env:inputEnv=process.env,advisoryClient}:ServerOpt
   return content(result);
  });
  server.registerTool('prepare_fresh_delegation',{
-  description:'Prepare a SEPARATE intentional Codex fresh-child call from a completed inherited recommendation. No classification or spawn. Use the original Hook retry_id on this process within five minutes. Only when the caller can declare independent work, no user-required inherited history, and complete standalone instructions. Submit all returned next_call.arguments, including model and reasoning_effort, after caller review. Caller review checks arguments, not new user approval. If explicit user choices or higher-priority host instructions forbid either field, require parent-model inheritance, or their applicability is unclear, stop and report; do not submit a profile-omitted call or create another recovery ticket to bypass it. Never use for required/unknown history or to bypass permissions. Explicit choices and the original blocked invocation remain intact. Same task is idempotent; changed task conflicts.',
-  annotations:{...annotations,openWorldHint:false},inputSchema:{retry_id:z.string().regex(/^[a-f0-9]{64}$/),task_name:z.string().min(1).max(128),standalone_task:z.string().min(1).max(12000),
+  description:'Prepare a SEPARATE intentional Codex fresh-child call from a completed inherited recommendation. May write a local preparation record and update routing observations and opt-in statistics. No classification or spawn. Use the original Hook retry_id on this process within five minutes. Only when the caller can declare independent work, no user-required inherited history, and complete standalone instructions. Submit all returned next_call.arguments, including model and reasoning_effort, after caller review. Caller review checks arguments, not new user approval. If explicit user choices or higher-priority host instructions forbid either field, require parent-model inheritance, or their applicability is unclear, stop and report; do not submit a profile-omitted call or create another recovery ticket to bypass it. Never use for required/unknown history or to bypass permissions. Explicit choices and the original blocked invocation remain intact. Matching input on the same valid retry ticket can reuse the preparation while policy and profile checks still pass. Changed input conflicts.',
+  annotations:localMutation,inputSchema:{retry_id:z.string().regex(/^[a-f0-9]{64}$/),task_name:z.string().min(1).max(128),standalone_task:z.string().min(1).max(12000),
    declaration:z.object({independent_task:z.boolean(),same_task:z.boolean(),original_call_outcome:z.enum(['blocked','executed','unknown']),history_requirement:z.enum(['not_required','required','unknown']),standalone_context_complete:z.boolean()}).strict()}
  },async({retry_id,task_name,standalone_task,declaration},extra)=>{
   const result=retries.prepareFresh(retry_id,task_name,standalone_task,declaration,extra.signal);
   observations.recordFresh(retry_id,result);await trackStatistics('codex',{requestId:retry_id,recommendation:result});return content(result);
  });
  server.registerTool('get_routing_precedence',{
-  description:'Explain preserved choices and unknown effective setting sources. Never classifies, reads a transcript, or changes permissions.',annotations:{...annotations,openWorldHint:false},inputSchema:hookSchema
+  description:'Explain preserved choices and unknown effective setting sources. Never classifies, reads a transcript, or changes permissions.',annotations:localQuery,inputSchema:hookSchema
  },async({client,event})=>{
   const {precedence,loaded,config}=evidence(client,event);
   return content({...precedence,evidence_status:loaded.reason,configuration_status:config.error??'ok',application:'advisory_only'});
  });
  server.registerTool('route_spawn_hook',{
-  description:'Native PreToolUse preflight for supported spawns. Installed policy evaluates unspecified defaults, including inherited calls; application preserves explicit choices, roles, resume and history. Incompatible history yields advice without rewriting. The host executes; optional task never supplies policy.',annotations,
+  description:'Native PreToolUse preflight for supported spawns. Installed policy evaluates unspecified defaults, including inherited calls; application preserves explicit choices, roles, resume and history. Incompatible history yields advice without rewriting. The host executes; optional task never supplies policy. This call records routing observations and can evict older observations at capacity.'+
+   (mode==='decisions'?' Eligible calls may send task context to the OpenAI Decisions API and incur a charge.'+decisionsCancellation:' Uses local routing and fixture rules.'),
+  annotations:{...classificationAnnotations,destructiveHint:true},
   inputSchema:{...hookSchema,task:taskSchema.optional()}
  },async ({client,event,task},extra)=>{
   observations.begin(client,event);

@@ -246,15 +246,14 @@ test('the explicit stdio CLI exposes advisory tools only and keeps native schema
         assert.equal(blocked.structuredContent.reason,'sensitive_input');
         assert.ok(!JSON.stringify(blocked).includes(unsafeId));
         const recommendation = tools.find(tool=>tool.name==='recommend_agent');
-        assert.equal(tools.find(tool=>tool.name==='get_routing_capabilities').annotations.readOnlyHint,true);
-        assert.equal(recommendation.annotations.readOnlyHint,provider==='fixture');
-        assert.equal(recommendation.annotations.openWorldHint,provider==='decisions');
+        assert.deepEqual(tools.find(tool=>tool.name==='get_routing_capabilities').annotations,{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false});
+        assert.deepEqual(recommendation.annotations,{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:provider==='decisions'});
         if (provider==='fixture') {
-          assert.match(recommendation.description,/local fixture rules/);
+          assert.match(recommendation.description,/local fixture rules.*in-process request cache/);
           assert.doesNotMatch(recommendation.description,/OpenAI Decisions API/);
           assert.equal(result.structuredContent.profile.model,hydrogen);
         } else {
-          for (const field of ['request_id as X-Client-Request-Id','client,','task.summary','task.operation','task.context_sufficient','candidate profile IDs and descriptions','OpenAI Decisions API','opaque ID','may incur a charge']) {
+          for (const field of ['request_id as X-Client-Request-Id','client,','task.summary','task.operation','task.context_sufficient','candidate profile IDs and descriptions','OpenAI Decisions API','opaque ID','may incur a charge','local request ledger','budget reservation can remain after cancellation']) {
             assert.ok(recommendation.description.includes(field), 'missing Decisions disclosure: '+field);
           }
           assert.equal(caps.credential_status,'not_configured');
