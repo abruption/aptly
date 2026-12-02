@@ -205,12 +205,13 @@ test('real MCP transport exposes recovery without future call IDs and returns co
  const [left,right]=InMemoryTransport.createLinkedPair();await server.connect(right);await client.connect(left);t.after(async()=>{await client.close();await server.close();});
  const call=async(name,args)=>{const result=await client.callTool({name,arguments:args});assert.notEqual(result.isError,true);return result.structuredContent??JSON.parse(result.content[0].text);};
  const listed=(await client.listTools()).tools.find(tool=>tool.name==='retry_spawn_recommendation');
- assert.equal(listed.annotations.readOnlyHint,true);assert.equal(listed.annotations.destructiveHint,false);
+ assert.deepEqual(listed.annotations,{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:true});
  const observationTool=(await client.listTools()).tools.find(tool=>tool.name==='get_spawn_routing_observation');
  assert.deepEqual(Object.keys(observationTool.inputSchema.properties).sort(),['client','event','retry_id']);
  const args={client:'codex',event:event()},hook=await call('route_spawn_hook',args);
  assert.equal(hook.hookSpecificOutput.permissionDecision,'deny');
  const observed=await call('get_spawn_routing_observation',args);assert.equal(observed.reason,'insufficient_context');
+ assert.deepEqual(await call('get_spawn_routing_observation',args),observed);
  const result=await call('retry_spawn_recommendation',{retry_id:observed.retry_id,description});
  assert.equal(result.status,'recommended');assert.equal(requests,1);
  const byId=await call('get_spawn_routing_observation',{retry_id:observed.retry_id});
