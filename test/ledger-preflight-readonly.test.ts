@@ -30,10 +30,17 @@ function fixture(t){
  const advice={...seed,request_id:'advice_original',fresh_eligible:true,application_blocked:'inherited_context_application_unverified'};
  return {dir,state,path,router,policyPath,seed,advice,data,get calls(){return calls;}};
 }
-function watch(path:string){
- const original=fs.chmodSync,calls:unknown[]=[];
- fs.chmodSync=((p,...args)=>{if(resolve(String(p))===resolve(path))calls.push(args[0]);return original(p,...args);})as typeof fs.chmodSync;syncBuiltinESMExports();
- return {calls,restore(){fs.chmodSync=original;syncBuiltinESMExports();}};
+function watch(path:string,onChange:(mode:unknown)=>void=()=>{}){
+ const chmod=fs.chmodSync,fchmod=fs.fchmodSync,identity=fs.existsSync(path)?fs.lstatSync(path):undefined,calls:unknown[]=[];
+ const record=(mode:unknown)=>{calls.push(mode);onChange(mode);};
+ fs.chmodSync=((p,...args)=>{if(resolve(String(p))===resolve(path))record(args[0]);return chmod(p,...args);})as typeof fs.chmodSync;
+ fs.fchmodSync=((fd,mode)=>{
+  const stat=fs.fstatSync(fd);
+  if(identity&&stat.dev===identity.dev&&stat.ino===identity.ino)record(mode);
+  return fchmod(fd,mode);
+ })as typeof fs.fchmodSync;
+ syncBuiltinESMExports();
+ return {calls,restore(){fs.chmodSync=chmod;fs.fchmodSync=fchmod;syncBuiltinESMExports();}};
 }
 function unchanged(f,before:Buffer,mode:number){assert.deepEqual(readFileSync(f.path),before);assert.equal(lstatSync(f.path).mode&0o777,mode);assert.equal(existsSync(f.path+'.lock'),false);assert.equal(f.calls,0);}
 for(const mode of [0o600,0o400,0o644])for(const kind of ['short-hook','legacy-hook','register','advice','fresh']as const){
@@ -83,14 +90,14 @@ test('missing ledger preflight does not create a ledger or lock',posix,t=>{
  try{assert.ok(new ContextRetries(f.router,f.policyPath).register(f.seed).retry_id);assert.deepEqual(watched.calls,[]);assert.equal(existsSync(f.path),false);assert.equal(existsSync(f.path+'.lock'),false);}finally{watched.restore();}
 });
 test('normal writes retain their existing lock and reservation behavior after read-only preflight',posix,async t=>{
- const f=fixture(t),before=JSON.parse(readFileSync(f.path,'utf8'));let writer=false;const chmod=fs.chmodSync,phases:boolean[]=[];const advise=f.router.advise.bind(f.router);
+ const f=fixture(t),before=JSON.parse(readFileSync(f.path,'utf8'));let writer=false;const phases:boolean[]=[];const advise=f.router.advise.bind(f.router);
  f.router.advise=(...args)=>{writer=true;return advise(...args);};
- fs.chmodSync=((p,...args)=>{if(resolve(String(p))===resolve(f.path))phases.push(writer);return chmod(p,...args);})as typeof fs.chmodSync;syncBuiltinESMExports();
+ const watched=watch(f.path,()=>phases.push(writer));
  f.router.provider=async()=>{assert.throws(()=>acquireLedgerLock(f.path),e=>(e as {code?:string}).code==='ledger_locked');return{choice:'codex-routine'};};
  try{
   const r=await automaticHook({client:'codex',event:event(),router:f.router,policyPath:f.policyPath});assert.equal(r.observation.reason,'operator_policy_defaults');
   assert.ok(phases.length>0);assert.ok(phases.every(Boolean));
   const after=JSON.parse(readFileSync(f.path,'utf8'));assert.equal(after.calls,before.calls+1);for(const [id,value]of Object.entries(before.requests))assert.deepEqual(after.requests[id],value);
   assert.equal(lstatSync(f.path).mode&0o777,0o600);
- }finally{fs.chmodSync=chmod;syncBuiltinESMExports();}
+ }finally{watched.restore();}
 });

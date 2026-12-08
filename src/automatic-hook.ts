@@ -356,7 +356,7 @@ export async function automaticHook({ client, event, router, policyPath, signal,
     if (!profile || observation.recommendation!=='produced') {
       if(recommendation.status==='needs_context')return needsContext(recommendation.reason,request_id);
       const allowed = ['preserved_constraints', 'unsupported_profile', 'invalid_response', 'invalid_choice', 'provider_abstained', 'no_candidates', 'insufficient_context',
-        'provider_needs_context', 'budget_exhausted', 'concurrency_limit', 'ledger_locked', 'request_conflict', 'outcome_unknown', 'ledger_error', 'timeout', 'refused',
+        'provider_needs_context', 'budget_exhausted', 'concurrency_limit', 'ledger_locked', 'request_conflict', 'outcome_unknown', 'ledger_error', 'ledger_full', 'ledger_too_large', 'timeout', 'refused',
         'truncated', 'invalid_json', 'unauthorized', 'rate_limited', 'network', 'provider_error', 'sensitive_input', 'invalid_input'];
       return preserve(allowed.includes(recommendation.reason) ? recommendation.reason : 'recommendation_unavailable', request_id);
     }

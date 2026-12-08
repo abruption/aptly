@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { openSync, closeSync, readFileSync, writeFileSync, renameSync, unlinkSync, lstatSync, chmodSync } from 'node:fs';
+import { openSync, closeSync, fstatSync, readSync, writeFileSync, renameSync, unlinkSync, lstatSync, chmodSync, fchmodSync, constants, type Stats } from 'node:fs';
 import { isRecord, errorCode } from './types.ts';
 import { builtInProfiles, resolveCatalog, isSupportedProfile } from './catalog.ts';
 import { acquireLedgerLock } from './ledger-lock.ts';
@@ -67,15 +67,25 @@ const outcomeReasons: Record<RoutingStatus, readonly string[]> = {
   needs_context: ['insufficient_context', 'provider_needs_context'],
   unavailable: ['budget_exhausted'],
 };
+const ledgerByteLimit = 16 * 1024 * 1024;
+function ledgerLimitError(code: 'ledger_full' | 'ledger_too_large'): Error {
+  return Object.assign(new Error(code), { code });
+}
+function ledgerErrorReason(error: unknown): string {
+  const code = errorCode(error);
+  return code === 'ledger_full' || code === 'ledger_too_large' ? code : 'ledger_error';
+}
 const isClient = (value: unknown, scope?: AdvisoryScope): value is RecommendationClient =>
   scope ? value === 'antigravity' : value === 'codex' || value === 'claude';
 const preservedFields = ['model_pinned', 'effort_pinned', 'role_pinned', 'fork_inherits'] as const;
+
+const maxStoredLatencyMs = 3_600_000;
 
 export function validateStoredOutcome(result: unknown, scope?: AdvisoryScope): asserts result is RoutingResult {
   if (!keysOnly(result, ['status', 'reason', 'application', 'policy_version', 'catalog_version', 'profile_id', 'profile', 'usage', 'latency_ms', 'confidence']) ||
     typeof result.status !== 'string' || !own(outcomeReasons, result.status) || typeof result.reason !== 'string' || !outcomeReasons[result.status as RoutingStatus].includes(result.reason) || result.application !== 'advisory_only' ||
     !safeVersion(result.policy_version) || !safeVersion(result.catalog_version) ||
-    (own(result, 'latency_ms') && (typeof result.latency_ms !== 'number' || !Number.isFinite(result.latency_ms) || result.latency_ms < 0 || result.latency_ms > 3600000)) ||
+    (own(result, 'latency_ms') && (typeof result.latency_ms !== 'number' || !Number.isFinite(result.latency_ms) || result.latency_ms < 0 || result.latency_ms > maxStoredLatencyMs)) ||
     (own(result, 'confidence') && (typeof result.confidence !== 'number' || !Number.isFinite(result.confidence) || result.confidence < 0 || result.confidence > 1))) throw new Error('invalid_outcome');
   if (own(result, 'usage')) usageOf(result.usage);
   if (result.status === 'recommended') {
@@ -89,11 +99,18 @@ export function validateLedgerState(state: unknown, scope?: AdvisoryScope): asse
     (scope === undefined ? own(state, 'scope') : state.scope !== scope) ||
     state.version !== 1 || !safeInt(state.calls) || typeof state.estimated_usd !== 'number' || !Number.isFinite(state.estimated_usd) || state.estimated_usd < 0 ||
     !isRecord(state.days) || !isRecord(state.requests)) throw new Error('invalid_ledger');
-  const days = state.days;
-  if (Object.entries(days).some(([day, calls]) => !/^\d{4}-\d{2}-\d{2}$/.test(day) || !safeInt(calls))) throw new Error('invalid_ledger');
-  const validatedDays = days as Record<string, number>;
-  if (Object.values(validatedDays).reduce((a, b) => a + b, 0) !== state.calls) throw new Error('invalid_ledger');
-  for (const [id, record] of Object.entries(state.requests)) {
+  let totalCalls = 0;
+  for (const day in state.days) {
+    if (!own(state.days, day)) continue;
+    const calls = state.days[day];
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !safeInt(calls)) throw new Error('invalid_ledger');
+    totalCalls += calls;
+    if (totalCalls > state.calls) throw new Error('invalid_ledger');
+  }
+  if (totalCalls !== state.calls) throw new Error('invalid_ledger');
+  for (const id in state.requests) {
+    if (!own(state.requests, id)) continue;
+    const record = state.requests[id];
     if (!/^[A-Za-z0-9_-]{1,96}$/.test(id) || ['__proto__', 'constructor', 'prototype'].includes(id) || !keysOnly(record, ['digest', 'state', 'result']) || typeof record.digest !== 'string' || !/^[a-f0-9]{64}$/.test(record.digest) || (record.state !== 'complete' && record.state !== 'unknown')) throw new Error('invalid_ledger');
     if (record.state === 'complete') validateStoredOutcome(record.result, scope);
     else if (own(record, 'result')) throw new Error('invalid_ledger');
@@ -169,31 +186,77 @@ export class Router {
   load({readOnly=false}:{readOnly?:boolean}={}): void {
     if (!this.ledgerPath) return;
     this.heldLedgerLock?.assertHeld();
+    let before;
+    try { before = lstatSync(this.ledgerPath); }
+    catch (error) {
+      if (errorCode(error) !== 'ENOENT') throw error;
+      return;
+    }
+    const unsafe = (stat: Stats) => !stat.isFile() || stat.isSymbolicLink() ||
+      (readOnly && process.platform !== 'win32' && ((stat.mode & 0o077) !== 0 || (process.getuid && stat.uid !== process.getuid())));
+    if (unsafe(before)) throw new Error('unsafe_ledger');
+    if (before.size > ledgerByteLimit) throw ledgerLimitError('ledger_too_large');
+    const fd = openSync(this.ledgerPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    let state: LedgerState;
     try {
-      const stat = lstatSync(this.ledgerPath);
-      if (!stat.isFile() || stat.isSymbolicLink() || (readOnly && process.platform!=='win32' && ((stat.mode&0o077)!==0 || (process.getuid && stat.uid!==process.getuid())))) throw new Error('unsafe_ledger');
-      const state: unknown = JSON.parse(readFileSync(this.ledgerPath, 'utf8'));
-      validateLedgerState(state, this.advisoryScope);
-      if (!readOnly) chmodSync(this.ledgerPath, 0o600);
-      // All records, counters and outcomes were validated above; no parsed
-      // JSON shape is trusted at the file boundary before those checks.
-      this.state = state as unknown as LedgerState;
-    } catch (e) { if (errorCode(e) !== 'ENOENT') throw e; }
+      const stat = fstatSync(fd);
+      if (unsafe(stat) || stat.dev !== before.dev || stat.ino !== before.ino) throw new Error('unsafe_ledger');
+      if (stat.size > ledgerByteLimit) throw ledgerLimitError('ledger_too_large');
+      const buffer = Buffer.allocUnsafe(stat.size + 1);
+      let bytes = 0;
+      while (bytes < buffer.length) {
+        const read = readSync(fd, buffer, bytes, buffer.length - bytes, null);
+        if (read === 0) break;
+        bytes += read;
+      }
+      const finalSize = fstatSync(fd).size;
+      if (bytes > ledgerByteLimit || finalSize > ledgerByteLimit) throw ledgerLimitError('ledger_too_large');
+      if (bytes !== stat.size || finalSize !== bytes) throw new Error('unsafe_ledger');
+      const parsed: unknown = JSON.parse(buffer.toString('utf8', 0, bytes));
+      validateLedgerState(parsed, this.advisoryScope);
+      state = parsed;
+      if (!readOnly && process.platform !== 'win32') fchmodSync(fd, 0o600);
+    } finally { closeSync(fd); }
+    if (!readOnly && process.platform === 'win32') {
+      // libuv's fchmod reopens the file without read sharing on Windows.
+      const current = lstatSync(this.ledgerPath);
+      if (!current.isFile() || current.isSymbolicLink() || current.dev !== before.dev || current.ino !== before.ino) throw new Error('unsafe_ledger');
+      chmodSync(this.ledgerPath, 0o600);
+    }
+    this.state = state;
   }
-  save(): void {
+  save(reservedBytes = 0): void {
     if (!this.ledgerPath) return;
     this.heldLedgerLock?.assertHeld();
+    const serialized = JSON.stringify(this.state);
+    if (Buffer.byteLength(serialized) + reservedBytes > ledgerByteLimit) throw ledgerLimitError('ledger_full');
     const tmp = `${this.ledgerPath}.write-${randomUUID()}`;
     let fd: number | undefined;
     try {
       fd = openSync(tmp, 'wx', 0o600);
-      writeFileSync(fd, JSON.stringify(this.state)); closeSync(fd); fd = undefined;
+      writeFileSync(fd, serialized); closeSync(fd); fd = undefined;
       this.heldLedgerLock?.assertHeld();
       renameSync(tmp, this.ledgerPath);
     } finally {
       if (fd !== undefined) closeSync(fd);
       try { unlinkSync(tmp); } catch (e) { if (errorCode(e) !== 'ENOENT') throw e; }
     }
+  }
+  private completionSpace(hash: string, profiles: Profile[]): number {
+    // Use the longest paid reason, actual policy and profile bytes, and
+    // conservative widths for every bounded number in stored provider metadata.
+    const digits = '0'.repeat(32);
+    const result = {
+      ...this.result('recommended', 'provider_needs_context'),
+      latency_ms: digits, confidence: digits,
+      usage: { input_tokens: digits, output_tokens: digits, total_tokens: digits },
+    };
+    const envelope = { digest: hash, state: 'complete', result };
+    const bytes = (entry: object) => Buffer.byteLength(JSON.stringify(entry));
+    const largest = Math.max(bytes(envelope), ...profiles.map(profile => bytes({
+      ...envelope, result: { ...result, profile_id: profile.id, profile },
+    })));
+    return largest - bytes({ digest: hash, state: 'unknown' });
   }
   /** Strict native-routing path: preserves existing host-evidence and digest semantics. */
   async recommend(input: unknown, signal?: AbortSignal): Promise<RoutingResult> {
@@ -265,8 +328,15 @@ export class Router {
       }
       const complete = (result: RoutingResult): RoutingResult => {
         if (signal?.aborted) return this.result('unavailable', 'call_cancelled', { latency_ms: result.latency_ms });
+        const before = this.state.requests[req.request_id];
         this.state.requests[req.request_id] = { digest: hash, state: 'complete', result };
-        this.save(); return clone(result);
+        try { this.save(); }
+        catch (error) {
+          if (before === undefined) delete this.state.requests[req.request_id];
+          else this.state.requests[req.request_id] = before;
+          throw error;
+        }
+        return clone(result);
       };
       if ((kind === 'hook' && req.constraints.provenance_verified !== true) || preservedFields.some(k => req.constraints[k] !== false)) return complete(this.result('keep_current', 'preserved_constraints'));
       if (!req.task.context_sufficient) return complete(this.result('needs_context', 'insufficient_context'));
@@ -282,10 +352,25 @@ export class Router {
       const day = new Date().toISOString().slice(0, 10);
       const exhausted=this.budgetSnapshot(day).exhausted_by;
       if (exhausted.length) return this.result('unavailable', 'budget_exhausted', {budget_limit:exhausted[0]});
-      this.state.calls++; this.state.days[day] = (this.state.days[day] ?? 0) + 1;
-      this.state.estimated_usd += this.policy.estimated_call_usd;
+      const { calls, estimated_usd } = this.state;
+      const dailyCalls = this.state.days[day];
+      const estimated = estimated_usd + this.policy.estimated_call_usd;
+      if (!safeInt(calls + 1) || !safeInt((dailyCalls ?? 0) + 1) || !Number.isFinite(estimated) ||
+        estimated <= estimated_usd) throw new Error('invalid_ledger');
+      this.state.calls = calls + 1;
+      this.state.days[day] = (dailyCalls ?? 0) + 1;
+      this.state.estimated_usd = estimated;
       this.state.requests[req.request_id] = { digest: hash, state: 'unknown' };
-      this.save();
+      try { this.save(this.ledgerPath ? this.completionSpace(hash, profiles) : 0); }
+      catch (error) {
+        this.state.calls = calls;
+        this.state.estimated_usd = estimated_usd;
+        if (dailyCalls === undefined) delete this.state.days[day];
+        else this.state.days[day] = dailyCalls;
+        if (previous === undefined) delete this.state.requests[req.request_id];
+        else this.state.requests[req.request_id] = previous;
+        throw error;
+      }
       const controller = new AbortController();
       const { promise: interrupted, reject } = Promise.withResolvers<never>();
       let stopped: 'call_cancelled' | 'timeout' | undefined;
@@ -301,7 +386,7 @@ export class Router {
       if (signal?.aborted) onAbort();
       const timer = setTimeout(() => stop('timeout'), this.policy.timeout_ms);
       const started = performance.now();
-      const latency = (): number => Math.round((performance.now() - started) * 1000) / 1000;
+      const latency = (): number => Math.min(maxStoredLatencyMs, Math.round((performance.now() - started) * 1000) / 1000);
       try {
         const response: unknown = await Promise.race([
           interrupted,
@@ -326,14 +411,14 @@ export class Router {
       } catch (e) {
         // The slot and gate protect local work. A remote request may outlive cancellation.
         if (stopped) return this.result('unavailable', stopped, { latency_ms: latency() });
-        const allowed = ['timeout', 'refused', 'truncated', 'invalid_json', 'unauthorized', 'rate_limited', 'network', 'ledger_error'];
+        const allowed = ['timeout', 'refused', 'truncated', 'invalid_json', 'unauthorized', 'rate_limited', 'network', 'ledger_error', 'ledger_full', 'ledger_too_large'];
         const code = errorCode(e);
         return this.result('unavailable', code !== undefined && allowed.includes(code) ? code : 'provider_error', { latency_ms: latency() });
       } finally {
         clearTimeout(timer);
         signal?.removeEventListener('abort', onAbort);
       }
-    } catch { return this.result('unavailable', 'ledger_error'); }
+    } catch (error) { return this.result('unavailable', ledgerErrorReason(error)); }
     finally {
       this.active--;
       this.heldLedgerLock = undefined;
