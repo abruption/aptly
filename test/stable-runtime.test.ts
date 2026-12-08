@@ -62,15 +62,33 @@ test('immutable runtime survives deleted Node and npm prefix and strips injectio
 test('managed npx runs its verified payload with empty cache and ignores caller npm configuration',posix,t=>{
  const nodePath=copyNpxTestNode(t);
  if(!nodePath)return;
- const f=fixture(t),options={home:f.home,packageRoot:f.pkg,nodePath,launcher:'npx'as const};
- const toolDir=join(f.home,'unusual tools');
+ const f=fixture(t),home=join(f.home,"quoted' home");
+ mkdirSync(home,{mode:0o700});
+ const options={home,packageRoot:f.pkg,nodePath,launcher:'npx'as const};
+ const toolDir=join(f.home,"unusual tools' path");
+ const marker=join(f.home,'payload-executed');
+ const npmMarker=join(f.home,'npm-started');
+ const bootstrapMarker=join(f.home,'unverified-bootstrap-executed');
  save(join(f.pkg,'dist/src/server.js'),`import {spawnSync} from 'node:child_process';
+ import {writeFileSync} from 'node:fs';
+ writeFileSync(${JSON.stringify(marker)},'loaded');
  export async function serve(){
   const path=process.env.PATH??null;
   const tool=path===${JSON.stringify(toolDir)}?spawnSync('secret-tool',[],{encoding:'utf8'}):null;
   process.stdout.write(JSON.stringify({path,tool:tool?.stdout??null,carrier:process.env.APTLY_HOST_PATH??null,present:process.env.APTLY_HOST_PATH_PRESENT??null}));
  }`);
  const npm=join(dirname(dirname(nodePath)),'lib/node_modules/npm');
+ const npmCli=join(npm,'bin/npx-cli.js');
+ fs.renameSync(npmCli,join(npm,'bin/npx-cli-real.js'));
+ save(npmCli,`const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+ const pkg=path.join('node_modules','aptly'),stat=fs.lstatSync(pkg);
+ assert.ok(stat.isDirectory()&&!stat.isSymbolicLink());
+ assert.deepEqual(fs.readdirSync(pkg),['package.json']);
+ assert.deepEqual(JSON.parse(fs.readFileSync(path.join(pkg,'package.json'),'utf8')),{name:'aptly',version:'0.1.13'});
+ fs.writeFileSync(${JSON.stringify(npmMarker)},'started');
+ if(process.env.APTLY_TEST_REPLACE_BOOTSTRAP)fs.writeFileSync(process.env.APTLY_TEST_REPLACE_BOOTSTRAP,
+   ${JSON.stringify('require("node:fs").writeFileSync('+JSON.stringify(bootstrapMarker)+',"executed");')});
+ require('./npx-cli-real.js');`,0o600);
  chmodSync(npm,0o770);
  assert.throws(()=>planStableRuntime(options),error('stable_source_unverified'));
  chmodSync(npm,0o700);
@@ -81,15 +99,42 @@ test('managed npx runs its verified payload with empty cache and ignores caller 
  save(join(cwd,'.npmrc'),'script-shell=/missing-workspace-shell\n');
  save(join(toolDir,'secret-tool'),'#!/bin/sh\nprintf synthetic-secret-tool',0o700);
  for(const pathValue of [toolDir,'',undefined]){
-  const env={HOME:f.home,NPM_CONFIG_SCRIPT_SHELL:'/missing-inherited-shell',NODE_OPTIONS:'--require /no-inherited-module',APTLY_HOST_PATH:'spoof',APTLY_HOST_PATH_PRESENT:'1'};
+  const env={HOME:home,NPM_CONFIG_SCRIPT_SHELL:'/missing-inherited-shell',NODE_OPTIONS:'--require /no-inherited-module',APTLY_HOST_PATH:'spoof',APTLY_HOST_PATH_PRESENT:'1'};
   if(pathValue!==undefined)env.PATH=pathValue;
   const result=spawnSync(plan.command,['serve'],{cwd,env,encoding:'utf8',timeout:15000});
   assert.equal(result.status,0,result.stderr);assert.equal(result.stderr,'');
   const output=JSON.parse(result.stdout);assert.equal(output.path,pathValue??null);assert.equal(output.tool,pathValue===toolDir?'synthetic-secret-tool':null);assert.equal(output.carrier,null);assert.equal(output.present,null);
  }
  assert.equal(fs.readdirSync(plan.runtimeRoot).some(name=>name.startsWith('.npx-session-')),false);
- writeFileSync(join(plan.payloadRoot,'dist/src/server.js'),'throw Error("mutated source")');
- assert.notEqual(spawnSync(plan.command,['serve'],{cwd,env:{HOME:f.home,PATH:''},encoding:'utf8',timeout:10000}).status,0);
+ const payloadProgram=join(plan.payloadRoot,'dist/src/server.js');
+ const original=readFileSync(payloadProgram);
+ assert.equal(fs.existsSync(marker),true);
+ assert.equal(fs.existsSync(npmMarker),true);
+ const expectRejection=({npmStarts=true,env={}}:{npmStarts?:boolean;env?:NodeJS.ProcessEnv}={})=>{
+  for(const file of [marker,npmMarker])if(existsSync(file))fs.unlinkSync(file);
+  const result=spawnSync(plan.command,['serve'],{cwd,env:{HOME:home,PATH:'',...env},encoding:'utf8',timeout:10000});
+  assert.equal(result.status,1,result.stderr);
+  assert.equal(result.stdout,'');assert.equal(result.stderr,'aptly: stable_runtime_unavailable\n');
+  assert.equal(existsSync(marker),false);
+  assert.equal(existsSync(npmMarker),npmStarts);
+  assert.equal(existsSync(bootstrapMarker),false);
+  assert.equal(fs.readdirSync(plan.runtimeRoot).some(name=>name.startsWith('.npx-session-')),false);
+ };
+ writeFileSync(payloadProgram,Buffer.concat([original,Buffer.from(' ')]));
+ expectRejection();
+ writeFileSync(payloadProgram,original);
+ const bootstrapPath=join(plan.runtimeRoot,'bootstrap.cjs');
+ const verifiedBootstrap=readFileSync(bootstrapPath);
+ expectRejection({env:{APTLY_TEST_REPLACE_BOOTSTRAP:bootstrapPath}});
+ writeFileSync(bootstrapPath,verifiedBootstrap);
+ const unlisted=join(plan.payloadRoot,'dist/src/unlisted.js');
+ save(unlisted,'unlisted',0o600);
+ expectRejection();
+ fs.unlinkSync(unlisted);
+ const packageFile=join(plan.payloadRoot,'package.json');
+ const originalPackage=readFileSync(packageFile);
+ writeFileSync(packageFile,Buffer.concat([originalPackage,Buffer.from(' ')]));
+ expectRejection({npmStarts:false});
 });
 
 test('managed npx cleans up when the host terminates a running MCP', {...posix,timeout:15000},async t=>{

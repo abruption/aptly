@@ -112,10 +112,22 @@ main().catch(()=>{if(!quiet){process.stderr.write('aptly: stable_runtime_unavail
 const bootstrapHash=digest(bootstrap);
 // Adapt the verified bootstrap without changing any released stable generation.
 const npxBootstrap=([
+ ["root=__dirname,mode=", "root=path.dirname(process.argv[1]),mode="],
  ["path.join(root,'launch')", "path.join(root,'launch-npx')"],
+ ["if(hash(read(path.join(root,'bootstrap.cjs'),65536))!==m.bootstrap_sha256",
+  "const bootstrapBytes=read(path.join(root,'bootstrap.cjs'),65536);if(hash(bootstrapBytes)!==m.bootstrap_sha256"],
+ [" const directories=new Set(['']);", ` if(mode==='serve'){
+  const file=expected.get('package.json'),bytes=read(path.join(root,'payload','package.json'),65536);
+  if(!file||bytes.length!==file.size||hash(bytes)!==file.sha256)bad();
+  const pkg=JSON.parse(bytes.toString('utf8'));
+  if(pkg.name!=='aptly'||pkg.version!==m.version||pkg.type!=='module')bad();
+  await runNpx(m.version,bootstrapBytes);
+  return;
+ }
+ const directories=new Set(['']);`],
  ["if(mode!=='serve'&&mode!=='observe')bad();if(mode==='serve'&&process.argv.length!==3)bad();",
   "if(mode!=='serve'&&mode!=='serve-verified'&&mode!=='observe')bad();if(!quiet&&process.argv.length!==3)bad();"],
- ["if(mode==='serve'){const server","if(mode==='serve')await runNpx(m,payload);\n else if(mode==='serve-verified'){restoreHostPath();const server"],
+ ["if(mode==='serve'){const server","if(mode==='serve-verified'){restoreHostPath();const server"],
 ] as const).reduce((source,[before,after])=>{
  if(source.split(before).length!==2)fail('stable_runtime_unverified');
  return source.replace(before,()=>after);
@@ -128,7 +140,7 @@ function restoreHostPath(){
  else if(present==='0'&&value===undefined)delete process.env.PATH;
  else bad();
 }
-async function runNpx(m,payload){
+async function runNpx(version,bootstrapBytes){
  const processes=require('node:child_process');
  const bin=path.dirname(process.execPath),prefix=path.dirname(bin);
  const candidates=[path.join(prefix,'lib/node_modules/npm/bin/npx-cli.js'),path.join(prefix,'share/nodejs/npm/bin/npx-cli.js')];
@@ -148,10 +160,12 @@ async function runNpx(m,payload){
  const work=fs.mkdtempSync(path.join(root,'.npx-session-'));
  const quote=value=>"'"+value.replaceAll("'","'\\''")+"'";
  try{
-  const modules=path.join(work,'node_modules');
-  fs.mkdirSync(modules,{mode:0o700});
-  fs.symlinkSync(payload,path.join(modules,'aptly'),'dir');
-  fs.writeFileSync(path.join(work,'package.json'),JSON.stringify({name:'aptly-launcher',private:true,dependencies:{aptly:m.version}}),{mode:0o600});
+  // npm sees only inert metadata derived from the verified package.json.
+  // The child verifies the complete snapshot before importing its server.
+  const packageDirectory=path.join(work,'node_modules','aptly');
+  fs.mkdirSync(packageDirectory,{recursive:true,mode:0o700});
+  fs.writeFileSync(path.join(packageDirectory,'package.json'),JSON.stringify({name:'aptly',version}),{mode:0o600});
+  fs.writeFileSync(path.join(work,'package.json'),JSON.stringify({name:'aptly-launcher',private:true,dependencies:{aptly:version}}),{mode:0o600});
   for(const name of ['user-npmrc','global-npmrc'])fs.writeFileSync(path.join(work,name),'',{mode:0o600});
   const env=Object.fromEntries(Object.entries(process.env).filter(([name])=>!/^npm_/i.test(name)&&!['NODE_OPTIONS','NODE_PATH','NODE_REPL_EXTERNAL_MODULE','INIT_CWD'].includes(name)));
   delete env.APTLY_HOST_PATH;delete env.APTLY_HOST_PATH_PRESENT;
@@ -161,8 +175,11 @@ async function runNpx(m,payload){
    npm_config_globalconfig:path.join(work,'global-npmrc'),npm_config_registry:'https://registry.npmjs.org/',npm_config_update_notifier:'false',
    npm_config_prefix:path.join(work,'global'),npm_config_global:'false',npm_config_script_shell:'/bin/sh',
    npm_config_audit:'false',npm_config_fund:'false',npm_config_loglevel:'silent'});
-  const command='exec '+quote(process.execPath)+' --no-warnings '+quote(path.join(root,'bootstrap.cjs'))+' serve-verified';
-  const child=processes.spawn(process.execPath,[npx,'--offline','--no','--ignore-scripts','--package=aptly@'+m.version,'--call',command],
+  // Execute the bytes already read and checked by the parent, not a second
+  // open of the program path by Node. The path argument sets the snapshot root.
+  const command='exec '+quote(process.execPath)+' --no-warnings --input-type=commonjs --eval '+quote(bootstrapBytes.toString('utf8'))+' '+quote(path.join(root,'bootstrap.cjs'))+' serve-verified';
+  if(Buffer.byteLength(command)>96*1024)bad();
+  const child=processes.spawn(process.execPath,[npx,'--offline','--no','--ignore-scripts','--package=aptly@'+version,'--call',command],
    {cwd:work,env,stdio:['inherit','inherit','ignore'],detached:true});
   let killTimer,stopping=false;
   const signals=['SIGINT','SIGTERM','SIGHUP'];
@@ -182,6 +199,8 @@ async function runNpx(m,payload){
 }
 `;
 const npxBootstrapHash=digest(npxBootstrap);
+// Existing managed npx generations remain readable and keep their original launcher.
+const legacyNpxBootstrapHash='745125203792cfdb8f259d2479007d31883d16539f82dd4f9b18532cbf0a1969';
 const bootstrapFor=(mode:ManagedLauncher)=>mode==='npx'?npxBootstrap:bootstrap;
 const hashFor=(mode:ManagedLauncher)=>mode==='npx'?npxBootstrapHash:bootstrapHash;
 
@@ -235,9 +254,9 @@ function sourceFiles(packageRoot:string):{files:CapturedFile[];version:string}{
 function manifestBody(manifest:Omit<StableManifest,'generation'>|StableManifest){return{schema_version:manifest.schema_version,kind:manifest.kind,version:manifest.version,home:manifest.home,node_path:manifest.node_path,launcher_revision:manifest.launcher_revision,bootstrap_sha256:manifest.bootstrap_sha256,launcher_sha256:manifest.launcher_sha256,files:manifest.files};}
 function readManifest(root:string,home:string,mode:ManagedLauncher):StableManifest{
  const value=JSON.parse(readPrivate(join(root,'manifest.json'),stableRuntimeLimits.manifestBytes).toString('utf8'));
- if(!exact(value,['schema_version','kind','version','home','node_path','launcher_revision','bootstrap_sha256','launcher_sha256','files','generation'])||value.schema_version!==1||value.kind!=='aptly-stable-runtime'||value.launcher_revision!==1||value.home!==home||!cleanAbsolute(value.node_path)||typeof value.version!=='string'||!/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(value.version)||value.bootstrap_sha256!==hashFor(mode)||!Array.isArray(value.files)||value.files.length>stableRuntimeLimits.files)fail('stable_runtime_unverified');
- const expectedLauncher=launcher(value.node_path,home,mode),entry=join(root,launchName(mode));
- if(value.launcher_sha256!==digest(expectedLauncher)||readPrivate(entry,65536).toString('utf8')!==expectedLauncher||readPrivate(join(root,'bootstrap.cjs'),65536).toString('utf8')!==bootstrapFor(mode)||(lstatSync(entry).mode&0o100)===0)fail('stable_runtime_unverified');
+ if(!exact(value,['schema_version','kind','version','home','node_path','launcher_revision','bootstrap_sha256','launcher_sha256','files','generation'])||value.schema_version!==1||value.kind!=='aptly-stable-runtime'||value.launcher_revision!==1||value.home!==home||!cleanAbsolute(value.node_path)||typeof value.version!=='string'||!/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(value.version)||(value.bootstrap_sha256!==hashFor(mode)&&(mode!=='npx'||value.bootstrap_sha256!==legacyNpxBootstrapHash))||!Array.isArray(value.files)||value.files.length>stableRuntimeLimits.files)fail('stable_runtime_unverified');
+ const expectedLauncher=launcher(value.node_path,home,mode,value.bootstrap_sha256),entry=join(root,launchName(mode));
+ if(value.launcher_sha256!==digest(expectedLauncher)||readPrivate(entry,65536).toString('utf8')!==expectedLauncher||digest(readPrivate(join(root,'bootstrap.cjs'),65536))!==value.bootstrap_sha256||(lstatSync(entry).mode&0o100)===0)fail('stable_runtime_unverified');
  let bytes=0,previous='';for(const f of value.files){
   if(!exact(f,['path','size','sha256'])||!safeRelative(f.path)||f.path<=previous||!Number.isSafeInteger(f.size)||f.size<0||f.size>stableRuntimeLimits.fileBytes||typeof f.sha256!=='string'||!/^[a-f0-9]{64}$/.test(f.sha256))fail('stable_runtime_unverified');previous=f.path;bytes+=f.size;
  }
@@ -337,7 +356,7 @@ export function stableObserverCommand(registration:StableRegistration,client:'co
  }catch{fail('stable_runtime_unverified');}
 }
 
-function launcher(nodePath:string,home:string,mode:ManagedLauncher):string {
+function launcher(nodePath:string,home:string,mode:ManagedLauncher,expectedBootstrapHash=hashFor(mode)):string {
  const name=launchName(mode);
  const requireNpm=mode==='npx'?` if [ "$quiet" -eq 0 ]; then
   prefix=\${candidate%/*/*}
@@ -422,7 +441,7 @@ private_file "$root/bootstrap.cjs" || stop
 if [ -x /usr/bin/sha256sum ]; then sum=$(/usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C /usr/bin/sha256sum "$root/bootstrap.cjs" 2>/dev/null) || stop
 elif [ -x /usr/bin/shasum ]; then sum=$(/usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C /usr/bin/shasum -a 256 "$root/bootstrap.cjs" 2>/dev/null) || stop
 else stop; fi
-[ "\${sum%% *}" = ${quote(hashFor(mode))} ] || stop
+[ "\${sum%% *}" = ${quote(expectedBootstrapHash)} ] || stop
 count=0
 seen=
 try_node() {
