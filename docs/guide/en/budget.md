@@ -36,6 +36,8 @@ Setting commands support `--client codex|claude|all`, hidden input and explicit 
 
 `budget_exhausted` is local, not an OpenAI authentication or account-credit error. Direct recommendations and context retries report the limit in `budget_limit`. The status command reports it in `exhausted_by`. Reservations are not an actual billing cap and do not reset monthly. Changing the rate does not reprice past reservations; replacing a key or applying defaults does not refund them.
 
+Persistent routing ledgers are limited to 16 MiB. An existing file above that size reports `ledger_too_large` and remains intact. Within the limit, cached, conflicting and unknown request IDs and budget queries retain their behavior. Aptly reports `ledger_full` when a new record or the completion of a paid call would exceed capacity. Aptly never automatically resets the ledger or deletes records. Deleting a ledger discards its reservations and request ID protections.
+
 Aptly does not cache new budget denials when it has not sent the request to the API. Under an earlier default policy, it rechecks the same ID only if it can verify the original denial incurred no cost. It keeps completed recommendations, abstentions, context outcomes, and `unknown` records. Budget recovery does not extend the original five-minute retry reference or process lifetime and does not remove history or permission constraints. Arbitrary historical custom-policy digests are not guessed; do not bypass conflicts/unknowns with new IDs or by deleting the request log.
 
 ## Related topics
