@@ -86,6 +86,13 @@ aptly setup --client claude --migrate-launcher --include-existing
 
 成功した Codex の再設定は不要です。失敗したホストだけを指定して再試行し、MCP を再起動してください。Codex では引き続き `/hooks` の信頼確認が必要です。診断後の設定変更は `concurrent_configuration_change` で中断します。復旧時に別のキーを検出した場合や現在値を読めない場合は上書きせず、`credential_rollback_failed` を返します。ファイルと OS ストアは原子的なトランザクションではないため、設定操作を同時に実行しないでください。
 
+npx 更新でホストを明示し、パッケージのインストール後に移行に失敗した場合、`migration.codes` に既知の設定理由が表示されます。未知の子プロセスの理由は `launcher_migration_failed` になります。既存の最上位コードと終了状態は維持されます。`migration.codes` の `update_result_unverified` と `launcher_migration_unverified` は更新処理が検出した検証失敗を示します。
+
+表示される設定理由
+
+- `launcher_migration_not_owned`, `launcher_migration_not_standard`, `managed_entry_changed`, `managed_hook_changed`, `managed_mcp_changed`, `managed_policy_changed`, `mcp_environment_conflict`, `hook_policy_path_conflict`, `stable_runtime_unverified`.
+- `stable_runtime_busy`, `invalid_json`, `invalid_toml`, `configuration_shape_conflict`, `unsafe_symlink`, `unsafe_configuration_file`, `private_directory_permissions`, `private_file_permissions`, `concurrent_configuration_change`, `configuration_io_error`, `rollback_concurrent_change`, `rollback_failed`.
+
 <a id="guide-ledger-lock-recovery"></a>
 
 ## プロセス中断と台帳ロック

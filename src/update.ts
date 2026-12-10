@@ -82,8 +82,19 @@ function readMigration(raw:unknown,client:UpdateClient,exitedWithError:boolean):
   }catch{return;}
 }
 
-function runMigration(cli:string,client:UpdateClient,dependencies:UpdateDependencies,automatic:boolean):MigrationResult {
-  const failure=(code:string):MigrationResult=>({client,status:'error',codes:[code]});
+// Public explicit-update diagnostics are documented in the troubleshooting guide.
+const migrationErrorCodes = new Set([
+  'launcher_migration_not_owned', 'launcher_migration_not_standard', 'managed_entry_changed',
+  'managed_hook_changed', 'managed_mcp_changed', 'managed_policy_changed',
+  'mcp_environment_conflict', 'hook_policy_path_conflict', 'stable_runtime_unverified',
+  'stable_runtime_busy', 'invalid_json', 'invalid_toml',
+  'configuration_shape_conflict', 'unsafe_symlink', 'unsafe_configuration_file',
+  'private_directory_permissions', 'private_file_permissions', 'concurrent_configuration_change',
+  'configuration_io_error', 'rollback_concurrent_change', 'rollback_failed',
+]);
+type MigrationOutcome = {result:MigrationResult;local:boolean};
+function runMigration(cli:string,client:UpdateClient,dependencies:UpdateDependencies,automatic:boolean):MigrationOutcome {
+  const failure=(code:'launcher_migration_failed'|'launcher_migration_unverified'):MigrationOutcome=>({result:{client,status:'error',codes:[code]},local:true});
   let raw:unknown,exitedWithError=false;
   try {
     // Inherit the caller's selected host homes. The new CLI revalidates ownership.
@@ -97,8 +108,8 @@ function runMigration(cli:string,client:UpdateClient,dependencies:UpdateDependen
   }
   const result=readMigration(raw,client,exitedWithError);
   if(!result)return failure('launcher_migration_failed');
-  if(automatic&&result.status==='error'&&result.codes.length===1&&['launcher_migration_not_owned','launcher_migration_not_standard'].includes(result.codes[0]))return {...result,status:'skipped'};
-  return result;
+  if(automatic&&result.status==='error'&&result.codes.length===1&&['launcher_migration_not_owned','launcher_migration_not_standard'].includes(result.codes[0]))return {result:{...result,status:'skipped'},local:false};
+  return {result,local:false};
 }
 
 /** Update first, then let the verified fresh CLI migrate the selected or existing owned hosts. */
@@ -108,23 +119,26 @@ export function updateGlobalAndMigrate(options:{packageRoot:string;client?:Updat
   const updated=updateGlobalInstallation(options,dependencies);
   if(updated.status!=='complete'||!supported)return updated;
   const errorResult=(code:string):UpdateResult=>({status:'error',version:updated.version,codes:['package_updated',code,'mcp_restart_required']});
-  const migrate=(client:UpdateClient,automatic:boolean):MigrationResult=>{
+  const migrate=(client:UpdateClient,automatic:boolean):MigrationOutcome=>{
     try {
       if(lstatSync(options.packageRoot).isSymbolicLink()||verifyPackage(options.packageRoot)!==updated.version)failed('update_result_unverified');
-    }catch{return {client,status:'error',codes:['update_result_unverified']};}
+    }catch{return {result:{client,status:'error',codes:['update_result_unverified']},local:true};}
     return runMigration(join(options.packageRoot,'dist','bin','aptly.js'),client,dependencies,automatic);
   };
 
   if(options.client){
-    const migration=migrate(options.client,false);
+    const {result:migration,local}=migrate(options.client,false);
     if(migration.status==='error'){
       const [first]=migration.codes;
-      return errorResult(['update_result_unverified','launcher_migration_unverified'].includes(first)?first:'launcher_migration_failed');
+      const codes = local ? migration.codes : [...new Set(migration.codes.map(code =>
+        migrationErrorCodes.has(code) ? code : 'launcher_migration_failed'
+      ))];
+      return {...errorResult(['update_result_unverified','launcher_migration_unverified'].includes(first)?first:'launcher_migration_failed'),migration:{client:options.client,status:'error',codes}};
     }
     return {status:'complete',version:updated.version,codes:['package_updated','launcher_migrated','mcp_restart_required'],migration};
   }
   const clients:UpdateClient[]=['codex','claude'];
-  const migrations=clients.map(client=>migrate(client,true));
+  const migrations=clients.map(client=>migrate(client,true).result);
   const errors=migrations.filter(result=>result.status==='error');
   if(errors.length){
     const codes=new Set(errors.map(result=>['update_result_unverified','launcher_migration_unverified'].includes(result.codes[0])?result.codes[0]:'launcher_migration_failed'));
