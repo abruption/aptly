@@ -59,7 +59,7 @@ jobs:
         run: npm run typecheck && npm run build
       - name: Regress Windows package installation and compiled CLI execution
         run: npm run test:package
-      - name: Verify process-lifetime ledger locks and crash recovery
+      - name: Verify ledger recovery and private diagnostic exports
         env:
           POC_TEST_TMP_ROOT: ${{ runner.temp }}
         run: |
@@ -68,7 +68,7 @@ jobs:
           $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
           & $windowsPowerShell -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node --test --test-concurrency=1 test/ledger-lock.test.ts test/ledger-crash.test.ts
+          node --test --test-concurrency=1 test/ledger-lock.test.ts test/ledger-crash.test.ts test/report.test.ts
   mock-tests:
     name: Node ${{ matrix.node }} / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
