@@ -1,6 +1,7 @@
 import { closeSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, rmdirSync, unlinkSync, writeFileSync, chmodSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { assertNoRedirectedAncestors } from './files.ts';
+import { assertWindowsPrivatePath, protectNewWindowsPrivateDirectory } from './windows-private.ts';
 import { errorCode } from './types.ts';
 import type { UnknownRecord } from './types.ts';
 
@@ -93,7 +94,9 @@ export function renderDiagnosticMarkdown(diagnostic: unknown): string {
   ].join('\n');
 }
 
-function privateDirectory(path: string, created: string[]): void {
+type OutputIdentity = {path:string;dev:bigint;ino:bigint};
+
+function privateDirectory(path: string, created: OutputIdentity[]): void {
   const missing = [];
   let existing = path;
   while (true) {
@@ -107,23 +110,32 @@ function privateDirectory(path: string, created: string[]): void {
   assertNoRedirectedAncestors(existing);
   for (const dir of missing.reverse()) {
     assertNoRedirectedAncestors(dirname(dir));
-    try { mkdirSync(dir, { mode: 0o700 }); created.push(dir); chmodSync(dir, 0o700); }
+    let made = false;
+    try { mkdirSync(dir, { mode: 0o700 }); made = true; }
     catch (error) { if (errorCode(error) !== 'EEXIST') throw error; }
+    if (made) {
+      const stat = lstatSync(dir, { bigint: true });
+      if (!stat.isDirectory() || stat.isSymbolicLink() || stat.ino === 0n) throw fail('report_output_unavailable');
+      created.push({ path: dir, dev: stat.dev, ino: stat.ino });
+      if (process.platform === 'win32') protectNewWindowsPrivateDirectory(dir);
+      else chmodSync(dir, 0o700);
+    }
     assertNoRedirectedAncestors(dir);
     if (!lstatSync(dir).isDirectory()) throw fail('report_output_unavailable');
   }
   assertNoRedirectedAncestors(path);
   const stat = lstatSync(path);
-  if (!stat.isDirectory() || stat.isSymbolicLink() || (stat.mode & 0o077) ||
-      (process.getuid && stat.uid !== process.getuid())) throw fail('report_output_unavailable');
+  if (!stat.isDirectory() || stat.isSymbolicLink() || (process.platform !== 'win32' &&
+      ((stat.mode & 0o077) || (process.getuid && stat.uid !== process.getuid())))) throw fail('report_output_unavailable');
+  if (process.platform === 'win32') assertWindowsPrivatePath(path);
 }
 
-/** Write reviewed, local attachments only. No network, process execution, or config changes. */
+/** Write reviewed local attachments; Windows ACL verification runs bounded PowerShell. */
 export function exportDiagnosticReport({ diagnostic, format = 'both', outputDir = 'reports' }: {diagnostic?: unknown;format?: unknown;outputDir?: unknown} = {}): ReportExportResult {
   const value = validateDiagnostic(diagnostic);
   if (typeof format!=='string'||!['md', 'json', 'both'].includes(format)) throw fail('report_invalid_format');
   if (typeof outputDir !== 'string' || !outputDir || outputDir.length > 4096 || outputDir.includes('\0')) throw fail('report_output_unavailable');
-  const directory = resolve(outputDir), createdDirectories: string[] = [], createdFiles: {path:string;dev:number;ino:number}[] = [];
+  const directory = resolve(outputDir), createdDirectories: OutputIdentity[] = [], createdFiles: OutputIdentity[] = [];
   const extensions = format === 'both' ? ['json', 'md'] : [format];
   const files = extensions.map(extension => `diagnostic-${value.report_id}.${extension}`);
   try {
@@ -136,8 +148,19 @@ export function exportDiagnosticReport({ diagnostic, format = 'both', outputDir 
       let fd: number|undefined;
       try {
         fd = openSync(path, 'wx', 0o600);
-        const stat = fstatSync(fd); createdFiles.push({ path, dev: stat.dev, ino: stat.ino });
-        fchmodSync(fd, 0o600);
+        const stat = fstatSync(fd, { bigint: true });
+        createdFiles.push({ path, dev: stat.dev, ino: stat.ino });
+        if (process.platform === 'win32') {
+          const assertAttachmentIdentity = () => {
+            assertNoRedirectedAncestors(directory);
+            const current = lstatSync(path, { bigint: true });
+            if (!stat.isFile() || stat.ino === 0n || !current.isFile() || current.isSymbolicLink() ||
+                current.dev !== stat.dev || current.ino !== stat.ino) throw fail('report_output_unavailable');
+          };
+          assertAttachmentIdentity();
+          assertWindowsPrivatePath(path);
+          assertAttachmentIdentity();
+        } else fchmodSync(fd, 0o600);
         writeFileSync(fd, extensions[i] === 'json' ? JSON.stringify(value, null, 2) + '\n' : renderDiagnosticMarkdown(value));
       } finally { if (fd !== undefined) closeSync(fd); }
     }
@@ -145,10 +168,15 @@ export function exportDiagnosticReport({ diagnostic, format = 'both', outputDir 
   } catch (error) {
     // Roll back only attachments created in this operation, preserving an
     // existing collision and any concurrent replacement with a different inode.
-    for (const file of createdFiles.reverse()) {
-      try { const current = lstatSync(file.path); if (!current.isSymbolicLink() && current.dev === file.dev && current.ino === file.ino) unlinkSync(file.path); } catch {}
+    for (const [entries, remove] of [[createdFiles, unlinkSync], [createdDirectories, rmdirSync]] as const) {
+      for (const { path, dev, ino } of entries.reverse()) {
+        try {
+          assertNoRedirectedAncestors(dirname(path));
+          const current = lstatSync(path, { bigint: true });
+          if (ino !== 0n && !current.isSymbolicLink() && current.dev === dev && current.ino === ino) remove(path);
+        } catch {}
+      }
     }
-    for (const dir of createdDirectories.reverse()) { try { rmdirSync(dir); } catch {} }
     throw fail(errorCode(error) === 'EEXIST' ? 'report_already_exists' : 'report_output_unavailable');
   }
 }

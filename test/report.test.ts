@@ -2,8 +2,36 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import childProcess, { execFileSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { exportDiagnosticReport, renderDiagnosticMarkdown } from '../src/report.ts';
 import { createTestTemp } from '../test-support/temp.ts';
+import { assertWindowsPrivatePath, protectNewWindowsPrivateDirectory } from '../src/windows-private.ts';
+import { windowsPowerShellPath } from '../src/windows-powershell.ts';
+
+function privateTemp(t) {
+  const path = createTestTemp(t, 'codex-report-test-');
+  if (process.platform === 'win32') protectNewWindowsPrivateDirectory(path);
+  return path;
+}
+
+// Paths are data on stdin, never PowerShell source or arguments.
+function windowsAcl(path, addEveryone = false) {
+  const script = String.raw`$ErrorActionPreference = 'Stop'
+[Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
+$r = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$acl = [IO.Directory]::GetAccessControl([string]$r.path)
+if ($r.addEveryone) {
+  $sid = [Security.Principal.SecurityIdentifier]::new('S-1-1-0')
+  $rule = [Security.AccessControl.FileSystemAccessRule]::new($sid, [Security.AccessControl.FileSystemRights]::Read, [Security.AccessControl.AccessControlType]::Allow)
+  $acl.AddAccessRule($rule)
+  [IO.Directory]::SetAccessControl([string]$r.path, $acl)
+}
+[Console]::Out.Write($acl.GetSecurityDescriptorSddlForm(([Security.AccessControl.AccessControlSections]::Access -bor [Security.AccessControl.AccessControlSections]::Owner -bor [Security.AccessControl.AccessControlSections]::Group)))`;
+  return execFileSync(windowsPowerShellPath(),
+    ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+    { input: JSON.stringify({ path, addEveryone }), encoding: 'utf8', windowsHide: true, timeout: 10000 });
+}
 
 function diagnostic() {
   const checks = [
@@ -59,8 +87,14 @@ test('default export creates two same-ID attachments in a new private directory'
   const root = createTestTemp(t, 'codex-report-test-'), outputDir = join(root, 'new', 'reports'), value = diagnostic();
   const result = exportDiagnosticReport({ diagnostic: value, outputDir });
   assert.deepEqual(result, { report_id: value.report_id, files: [`diagnostic-${value.report_id}.json`, `diagnostic-${value.report_id}.md`], summary: value.summary });
-  assert.equal(lstatSync(outputDir).mode & 0o777, 0o700);
-  for (const file of result.files) assert.equal(lstatSync(join(outputDir, file)).mode & 0o777, 0o600);
+  if (process.platform === 'win32') {
+    assertWindowsPrivatePath(join(root, 'new'));
+    assertWindowsPrivatePath(outputDir);
+    for (const file of result.files) assertWindowsPrivatePath(join(outputDir, file));
+  } else {
+    assert.equal(lstatSync(outputDir).mode & 0o777, 0o700);
+    for (const file of result.files) assert.equal(lstatSync(join(outputDir, file)).mode & 0o777, 0o600);
+  }
   assert.deepEqual(JSON.parse(readFileSync(join(outputDir, result.files[0]), 'utf8')), value);
   assert.equal(readFileSync(join(outputDir, result.files[1]), 'utf8'), renderDiagnosticMarkdown(value));
   assert.doesNotMatch(JSON.stringify(result), /codex-report-test/);
@@ -80,7 +114,7 @@ test('invalid format and diagnostic fail before creating any output directory', 
   assert.equal(existsSync(outputDir), false);
 });
 test('existing files are never overwritten and a second-file collision rolls back only the new file', t => {
-  const outputDir = createTestTemp(t, 'codex-report-test-'), value = diagnostic();
+  const outputDir = privateTemp(t), value = diagnostic();
   const json = join(outputDir, `diagnostic-${value.report_id}.json`), md = join(outputDir, `diagnostic-${value.report_id}.md`);
   writeFileSync(md, 'existing-user-attachment', { mode: 0o600 });
   assert.throws(() => exportDiagnosticReport({ diagnostic: value, outputDir }), error => error.code === 'report_already_exists');
@@ -91,7 +125,7 @@ test('existing files are never overwritten and a second-file collision rolls bac
 });
 test('a symlink output or ancestor is refused without touching its target', t => {
   const root = createTestTemp(t, 'codex-report-test-'), target = join(root, 'target'), link = join(root, 'link');
-  mkdirSync(target, { mode: 0o700 }); symlinkSync(target, link);
+  mkdirSync(target, { mode: 0o700 }); symlinkSync(target, link, process.platform === 'win32' ? 'junction' : undefined);
   for (const outputDir of [link, join(link, 'child')]) {
     assert.throws(() => exportDiagnosticReport({ diagnostic: diagnostic(), outputDir }), error => error.code === 'report_output_unavailable');
   }
@@ -99,9 +133,54 @@ test('a symlink output or ancestor is refused without touching its target', t =>
 });
 test('an existing non-private directory remains unchanged and receives no attachments', t => {
   const root = createTestTemp(t, 'codex-report-test-'), outputDir = join(root, 'public');
-  mkdirSync(outputDir, { mode: 0o755 }); chmodSync(outputDir, 0o755);
+  mkdirSync(outputDir, { mode: 0o755 });
+  let acl;
+  if (process.platform === 'win32') {
+    protectNewWindowsPrivateDirectory(outputDir);
+    windowsAcl(outputDir, true);
+    acl = windowsAcl(outputDir);
+    assert.throws(() => assertWindowsPrivatePath(outputDir), error => error.category === 'rejected');
+  } else chmodSync(outputDir, 0o755);
   assert.throws(() => exportDiagnosticReport({ diagnostic: diagnostic(), outputDir }), error => error.code === 'report_output_unavailable');
-  assert.equal(lstatSync(outputDir).mode & 0o777, 0o755); assert.deepEqual(readdirSync(outputDir), []);
+  if (process.platform === 'win32') assert.equal(windowsAcl(outputDir), acl);
+  else assert.equal(lstatSync(outputDir).mode & 0o777, 0o755);
+  assert.deepEqual(readdirSync(outputDir), []);
+});
+
+test('an existing private directory retains its permissions after export', t => {
+  const outputDir = privateTemp(t);
+  const before = process.platform === 'win32' ? windowsAcl(outputDir) : lstatSync(outputDir).mode;
+  const result = exportDiagnosticReport({ diagnostic: diagnostic(), format: 'json', outputDir });
+  assert.equal(process.platform === 'win32' ? windowsAcl(outputDir) : lstatSync(outputDir).mode, before);
+  assert.equal(result.files.length, 1);
+  if (process.platform === 'win32') assertWindowsPrivatePath(join(outputDir, result.files[0]));
+});
+
+test('Windows attachment ACL failure rolls back after verifying data was not written', { skip: process.platform !== 'win32' }, t => {
+  const root = privateTemp(t), outputDir = join(root, 'new', 'reports'), value = diagnostic();
+  const first = join(outputDir, `diagnostic-${value.report_id}.json`);
+  const second = join(outputDir, `diagnostic-${value.report_id}.md`);
+  const original = childProcess.execFileSync;
+  let observed = false;
+  const mocked = t.mock.method(childProcess, 'execFileSync', (command, args, options) => {
+    const request = typeof options?.input === 'string' ? JSON.parse(options.input) : undefined;
+    if (request?.action === 'assert-private' && request.path === second) {
+      assert.ok(lstatSync(first).size > 0);
+      assert.equal(lstatSync(second).size, 0);
+      observed = true;
+      return 'rejected';
+    }
+    return original(command, args, options);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => exportDiagnosticReport({ diagnostic: value, outputDir }), error => error.code === 'report_output_unavailable');
+    assert.equal(observed, true);
+    assert.deepEqual(readdirSync(root), []);
+  } finally {
+    mocked.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test('legacy brand reports render without rewriting their original tool identity', () => {
