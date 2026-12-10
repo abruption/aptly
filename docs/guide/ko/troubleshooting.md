@@ -86,6 +86,13 @@ aptly setup --client claude --migrate-launcher --include-existing
 
 이미 성공한 Codex는 재설정할 필요가 없습니다. 실패한 호스트만 지정해 재시도하고 MCP를 재시작하십시오. Codex를 대상으로 하면 `/hooks` 신뢰 검토가 계속 필요합니다. 진단 이후 설정 변경은 `concurrent_configuration_change`로 중단합니다. 저장 실패 후 다른 키가 관찰되거나 현재 키를 읽지 못하면 덮어쓰지 않고 `credential_rollback_failed`를 반환합니다. 파일과 OS 저장소 사이의 원자적 트랜잭션은 아니므로 다른 설정 작업을 동시에 실행하지 마십시오.
 
+관리형 npx 업데이트에서 호스트를 명시하면 패키지 설치 후 이전에 실패했을 때 `migration.codes`에 확인 가능한 설정 사유가 표시됩니다. 알 수 없는 자식 사유는 `launcher_migration_failed`로 표시합니다. 기존 최상위 코드와 종료 상태는 유지합니다. `migration.codes`의 `update_result_unverified`와 `launcher_migration_unverified`는 업데이트 프로세스가 직접 감지한 검증 실패입니다.
+
+표시하는 설정 사유
+
+- `launcher_migration_not_owned`, `launcher_migration_not_standard`, `managed_entry_changed`, `managed_hook_changed`, `managed_mcp_changed`, `managed_policy_changed`, `mcp_environment_conflict`, `hook_policy_path_conflict`, `stable_runtime_unverified`.
+- `stable_runtime_busy`, `invalid_json`, `invalid_toml`, `configuration_shape_conflict`, `unsafe_symlink`, `unsafe_configuration_file`, `private_directory_permissions`, `private_file_permissions`, `concurrent_configuration_change`, `configuration_io_error`, `rollback_concurrent_change`, `rollback_failed`.
+
 <a id="guide-ledger-lock-recovery"></a>
 
 ## 중단된 프로세스와 원장 잠금

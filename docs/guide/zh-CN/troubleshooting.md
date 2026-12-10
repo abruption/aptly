@@ -86,6 +86,13 @@ aptly setup --client claude --migrate-launcher --include-existing
 
 已成功的 Codex 无需重新设置。仅指定失败的宿主重试，然后重启 MCP。Codex 仍需通过 `/hooks` 审核信任。诊断后的配置变更会以 `concurrent_configuration_change` 中止。恢复时若发现其他密钥或无法读取当前值，不会覆盖存储，而是返回 `credential_rollback_failed`。文件与 OS 存储之间不是原子事务，请避免同时运行配置操作。
 
+显式选择主机进行 npx 更新时，如果安装软件包后迁移失败，`migration.codes` 会列出已知的设置原因。其他子进程原因会显示为 `launcher_migration_failed`。现有的顶层代码和退出状态保持不变。`migration.codes` 中的 `update_result_unverified` 和 `launcher_migration_unverified` 表示更新程序自身检测到的验证失败。
+
+支持的设置原因
+
+- `launcher_migration_not_owned`, `launcher_migration_not_standard`, `managed_entry_changed`, `managed_hook_changed`, `managed_mcp_changed`, `managed_policy_changed`, `mcp_environment_conflict`, `hook_policy_path_conflict`, `stable_runtime_unverified`.
+- `stable_runtime_busy`, `invalid_json`, `invalid_toml`, `configuration_shape_conflict`, `unsafe_symlink`, `unsafe_configuration_file`, `private_directory_permissions`, `private_file_permissions`, `concurrent_configuration_change`, `configuration_io_error`, `rollback_concurrent_change`, `rollback_failed`.
+
 <a id="guide-ledger-lock-recovery"></a>
 
 ## 进程中断与账本锁定
