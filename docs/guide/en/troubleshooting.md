@@ -86,6 +86,13 @@ Review the local registration first. A valid existing Aptly ownership receipt an
 
 A successful Codex configuration needs no reset. Retry only the affected host and restart MCP. Codex still requires `/hooks` trust review. Changes after diagnosis stop with `concurrent_configuration_change`. If recovery observes another key or cannot read the current key, it leaves the store unchanged and reports `credential_rollback_failed`. Files and the OS store do not form an atomic transaction; avoid concurrent configuration operations.
 
+When an explicit npx update installs the package and then fails to migrate the selected host, `migration.codes` contains known setup reasons. Other child reasons become `launcher_migration_failed`. The existing top-level codes and exit status are preserved. In `migration.codes`, `update_result_unverified` and `launcher_migration_unverified` identify verification failures detected by the updater itself.
+
+Recognized setup reasons
+
+- `launcher_migration_not_owned`, `launcher_migration_not_standard`, `managed_entry_changed`, `managed_hook_changed`, `managed_mcp_changed`, `managed_policy_changed`, `mcp_environment_conflict`, `hook_policy_path_conflict`, `stable_runtime_unverified`.
+- `stable_runtime_busy`, `invalid_json`, `invalid_toml`, `configuration_shape_conflict`, `unsafe_symlink`, `unsafe_configuration_file`, `private_directory_permissions`, `private_file_permissions`, `concurrent_configuration_change`, `configuration_io_error`, `rollback_concurrent_change`, `rollback_failed`.
+
 <a id="guide-ledger-lock-recovery"></a>
 
 ## Interrupted processes and ledger locks

@@ -95,7 +95,7 @@ test('explicit npx update reports migration failure after update without leaking
  const {updateGlobalAndMigrate}=await import('../src/update.ts');
  for(const output of ['private output',JSON.stringify({status:'partial',clients:[]}),JSON.stringify({status:'complete',clients:[{client:'claude',status:'configured',codes:['launcher_migrated']}]}),'x'.repeat(65537)]){
   const f=fixture(t),run=(exe,args,timeout)=>args[0]===f.npm?f.run(exe,args,timeout):output;
-  assert.deepEqual(updateGlobalAndMigrate({packageRoot:f.target,client:'codex'},{nodePath:f.node,run}),{status:'error',version:'0.1.3',codes:['package_updated','launcher_migration_failed','mcp_restart_required']});
+  assert.deepEqual(updateGlobalAndMigrate({packageRoot:f.target,client:'codex'},{nodePath:f.node,run}),{status:'error',version:'0.1.3',codes:['package_updated','launcher_migration_failed','mcp_restart_required'],migration:{client:'codex',status:'error',codes:['launcher_migration_failed']}});
  }
 });
 test('npx update rejects Windows before installation and install errors before migration',async t=>{
@@ -112,7 +112,26 @@ test('timed out npx migration after package update is reported as unverified',as
   throw Object.assign(Error('private child diagnostic'),{code:'ETIMEDOUT'});
  };
  assert.deepEqual(updateGlobalAndMigrate({packageRoot:f.target,client:'codex'},{nodePath:f.node,run}),
-  {status:'error',version:'0.1.3',codes:['package_updated','launcher_migration_unverified','mcp_restart_required']});
+  {status:'error',version:'0.1.3',codes:['package_updated','launcher_migration_unverified','mcp_restart_required'],migration:{client:'codex',status:'error',codes:['launcher_migration_unverified']}});
+});
+
+test('explicit migration exposes only allowlisted child reasons and fixed fields',t=>{
+ for(const client of ['codex','claude'] as const) for(const [codes,expected,top] of [
+  [['launcher_migration_not_owned','launcher_migration_not_owned'],['launcher_migration_not_owned'],'launcher_migration_failed'],
+  [['managed_hook_changed','private_secret','rollback_failed'],['managed_hook_changed','launcher_migration_failed','rollback_failed'],'launcher_migration_failed'],
+  [['mcp_environment_conflict','hook_policy_path_conflict'],['mcp_environment_conflict','hook_policy_path_conflict'],'launcher_migration_failed'],
+  [['concurrent_configuration_change','rollback_concurrent_change'],['concurrent_configuration_change','rollback_concurrent_change'],'launcher_migration_failed'],
+  [['update_result_unverified'],['launcher_migration_failed'],'update_result_unverified'],
+  [['launcher_migration_unverified'],['launcher_migration_failed'],'launcher_migration_unverified'],
+ ]){
+  const f=fixture(t),run=(exe,args,timeout)=>{
+   if(args[0]===f.npm)return f.run(exe,args,timeout);
+   throw Object.assign(Error('private child output'),{status:1,stdout:JSON.stringify({status:'partial',path:'/private/path',clients:[{client,status:'error',codes,requires_hook_review:true,recovery:['private environment'],path:'/private/path'}]})});
+  };
+  const result=updateGlobalAndMigrate({packageRoot:f.target,client},{nodePath:f.node,run,platform:'linux'});
+  assert.deepEqual(result,{status:'error',version:'0.1.3',codes:['package_updated',top,'mcp_restart_required'],migration:{client,status:'error',codes:expected}});
+  assert.doesNotMatch(JSON.stringify(result),/private_secret|private environment|\/private\/path|"requires_hook_review"|"recovery"|"path"/);
+ }
 });
 
 test('plain update invokes the fresh CLI for both clients after one global install',t=>{
