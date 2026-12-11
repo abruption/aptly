@@ -119,6 +119,9 @@ test('explicit migration exposes only allowlisted child reasons and fixed fields
  for(const client of ['codex','claude'] as const) for(const [codes,expected,top] of [
   [['launcher_migration_not_owned','launcher_migration_not_owned'],['launcher_migration_not_owned'],'launcher_migration_failed'],
   [['managed_hook_changed','private_secret','rollback_failed'],['managed_hook_changed','launcher_migration_failed','rollback_failed'],'launcher_migration_failed'],
+  [['stable_source_unverified','private_secret','stable_plan_unverified'],['stable_source_unverified','launcher_migration_failed'],'launcher_migration_failed'],
+  [['stable_plan_unverified'],['launcher_migration_failed'],'launcher_migration_failed'],
+  [['stable_source_changed','stable_runtime_limit','stable_source_changed'],['stable_source_changed','stable_runtime_limit'],'launcher_migration_failed'],
   [['mcp_environment_conflict','hook_policy_path_conflict'],['mcp_environment_conflict','hook_policy_path_conflict'],'launcher_migration_failed'],
   [['concurrent_configuration_change','rollback_concurrent_change'],['concurrent_configuration_change','rollback_concurrent_change'],'launcher_migration_failed'],
   [['update_result_unverified'],['launcher_migration_failed'],'update_result_unverified'],
@@ -130,8 +133,20 @@ test('explicit migration exposes only allowlisted child reasons and fixed fields
   };
   const result=updateGlobalAndMigrate({packageRoot:f.target,client},{nodePath:f.node,run,platform:'linux'});
   assert.deepEqual(result,{status:'error',version:'0.1.3',codes:['package_updated',top,'mcp_restart_required'],migration:{client,status:'error',codes:expected}});
-  assert.doesNotMatch(JSON.stringify(result),/private_secret|private environment|\/private\/path|"requires_hook_review"|"recovery"|"path"/);
+  assert.doesNotMatch(JSON.stringify(result),/private_secret|stable_plan_unverified|private environment|\/private\/path|"requires_hook_review"|"recovery"|"path"/);
  }
+});
+
+test('plain update retains its existing child reasons for both hosts',t=>{
+ const f=fixture(t),codes=['stable_source_unverified','stable_source_changed','stable_runtime_limit','unrecognized_fixture_reason'];
+ const run=(exe,args,timeout)=>{
+  if(args[0]===f.npm)return f.run(exe,args,timeout);
+  throw Object.assign(Error('private diagnostic'),{status:1,stdout:JSON.stringify({status:'partial',clients:[{client:args[3],status:'error',codes}]})});
+ };
+ const result=updateGlobalAndMigrate({packageRoot:f.target},{nodePath:f.node,run,platform:'linux'});
+ assert.deepEqual(result,{status:'error',version:'0.1.3',codes:['package_updated','launcher_migration_failed','mcp_restart_required'],migrations:[
+  {client:'codex',status:'error',codes},{client:'claude',status:'error',codes},
+ ]});
 });
 
 test('plain update invokes the fresh CLI for both clients after one global install',t=>{

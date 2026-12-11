@@ -91,7 +91,11 @@ aptly setup --client claude --migrate-launcher --include-existing
 표시하는 설정 사유
 
 - `launcher_migration_not_owned`, `launcher_migration_not_standard`, `managed_entry_changed`, `managed_hook_changed`, `managed_mcp_changed`, `managed_policy_changed`, `mcp_environment_conflict`, `hook_policy_path_conflict`, `stable_runtime_unverified`.
-- `stable_runtime_busy`, `invalid_json`, `invalid_toml`, `configuration_shape_conflict`, `unsafe_symlink`, `unsafe_configuration_file`, `private_directory_permissions`, `private_file_permissions`, `concurrent_configuration_change`, `configuration_io_error`, `rollback_concurrent_change`, `rollback_failed`.
+- `stable_runtime_busy`, `stable_source_unverified`, `stable_source_changed`, `stable_runtime_limit`, `invalid_json`, `invalid_toml`, `configuration_shape_conflict`, `unsafe_symlink`, `unsafe_configuration_file`, `private_directory_permissions`, `private_file_permissions`, `concurrent_configuration_change`, `configuration_io_error`, `rollback_concurrent_change`, `rollback_failed`.
+
+- `stable_source_unverified`: 설치된 Aptly 패키지와 소유권·권한, 홈 및 런타임 상위 경로를 로컬에서 확인하세요. 런타임의 기준 디렉터리가 비공개인지 확인하세요. 선택된 Node 설치의 정해진 위치에 심볼릭 링크가 아닌 일반 파일인 npm `npx-cli.js`가 있는지도 확인하고 필요한 설치나 경로를 복구한 뒤 재시도하세요.
+- `stable_source_changed`: 동시에 진행 중인 설치, 업데이트 또는 다른 소스 변경이 끝날 때까지 기다린 뒤 해당 호스트의 이전을 다시 시도하세요.
+- `stable_runtime_limit`: 설치된 패키지 트리의 파일 수나 크기가 과도한지 확인하고 깨끗한 설치 상태로 복구한 뒤 재시도하세요. 사용 중일 수 있는 공유 런타임 세대나 잠금은 삭제하지 마세요.
 
 <a id="guide-ledger-lock-recovery"></a>
 

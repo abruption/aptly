@@ -91,7 +91,11 @@ npx 更新でホストを明示し、パッケージのインストール後に�
 表示される設定理由
 
 - `launcher_migration_not_owned`, `launcher_migration_not_standard`, `managed_entry_changed`, `managed_hook_changed`, `managed_mcp_changed`, `managed_policy_changed`, `mcp_environment_conflict`, `hook_policy_path_conflict`, `stable_runtime_unverified`.
-- `stable_runtime_busy`, `invalid_json`, `invalid_toml`, `configuration_shape_conflict`, `unsafe_symlink`, `unsafe_configuration_file`, `private_directory_permissions`, `private_file_permissions`, `concurrent_configuration_change`, `configuration_io_error`, `rollback_concurrent_change`, `rollback_failed`.
+- `stable_runtime_busy`, `stable_source_unverified`, `stable_source_changed`, `stable_runtime_limit`, `invalid_json`, `invalid_toml`, `configuration_shape_conflict`, `unsafe_symlink`, `unsafe_configuration_file`, `private_directory_permissions`, `private_file_permissions`, `concurrent_configuration_change`, `configuration_io_error`, `rollback_concurrent_change`, `rollback_failed`.
+
+- `stable_source_unverified`: インストールされた Aptly パッケージの所有者と権限、およびホームとランタイムの上位パスをローカルで確認してください。ランタイムの基点ディレクトリの権限も確認してください。選択した Node の prefix 内の所定の位置にシンボリックリンク以外の通常ファイルとして npm `npx-cli.js` があることも確認し、必要なインストールやパスを修復してから再試行してください。
+- `stable_source_changed`: 同時に実行中のインストール、更新、その他のソース変更が完了してから、対象ホストを再試行してください。
+- `stable_runtime_limit`: インストールされたパッケージツリーのファイル数やサイズが過大でないか確認し、クリーンなインストールに戻してから再試行してください。使用中の可能性がある共有ランタイム世代やロックは削除しないでください。
 
 <a id="guide-ledger-lock-recovery"></a>
 
