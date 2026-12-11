@@ -91,7 +91,11 @@ aptly setup --client claude --migrate-launcher --include-existing
 支持的设置原因
 
 - `launcher_migration_not_owned`, `launcher_migration_not_standard`, `managed_entry_changed`, `managed_hook_changed`, `managed_mcp_changed`, `managed_policy_changed`, `mcp_environment_conflict`, `hook_policy_path_conflict`, `stable_runtime_unverified`.
-- `stable_runtime_busy`, `invalid_json`, `invalid_toml`, `configuration_shape_conflict`, `unsafe_symlink`, `unsafe_configuration_file`, `private_directory_permissions`, `private_file_permissions`, `concurrent_configuration_change`, `configuration_io_error`, `rollback_concurrent_change`, `rollback_failed`.
+- `stable_runtime_busy`, `stable_source_unverified`, `stable_source_changed`, `stable_runtime_limit`, `invalid_json`, `invalid_toml`, `configuration_shape_conflict`, `unsafe_symlink`, `unsafe_configuration_file`, `private_directory_permissions`, `private_file_permissions`, `concurrent_configuration_change`, `configuration_io_error`, `rollback_concurrent_change`, `rollback_failed`.
+
+- `stable_source_unverified`：在本地检查已安装的 Aptly 软件包、所有权和权限，以及主目录和运行时的上级路径。确认运行时的根目录权限受限。确认所选 Node 安装的 prefix 预期位置中的 npm `npx-cli.js` 是普通文件且不是符号链接，修复安装或路径后重试。
+- `stable_source_changed`：等待并发的安装、更新或其他源文件修改完成，然后重试受影响的主机。
+- `stable_runtime_limit`：检查已安装软件包树的文件数量或大小是否过多，恢复干净的安装后重试。不要删除可能正在使用的共享运行时版本或锁。
 
 <a id="guide-ledger-lock-recovery"></a>
 

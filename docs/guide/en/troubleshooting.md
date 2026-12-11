@@ -91,7 +91,11 @@ When an explicit npx update installs the package and then fails to migrate the s
 Recognized setup reasons
 
 - `launcher_migration_not_owned`, `launcher_migration_not_standard`, `managed_entry_changed`, `managed_hook_changed`, `managed_mcp_changed`, `managed_policy_changed`, `mcp_environment_conflict`, `hook_policy_path_conflict`, `stable_runtime_unverified`.
-- `stable_runtime_busy`, `invalid_json`, `invalid_toml`, `configuration_shape_conflict`, `unsafe_symlink`, `unsafe_configuration_file`, `private_directory_permissions`, `private_file_permissions`, `concurrent_configuration_change`, `configuration_io_error`, `rollback_concurrent_change`, `rollback_failed`.
+- `stable_runtime_busy`, `stable_source_unverified`, `stable_source_changed`, `stable_runtime_limit`, `invalid_json`, `invalid_toml`, `configuration_shape_conflict`, `unsafe_symlink`, `unsafe_configuration_file`, `private_directory_permissions`, `private_file_permissions`, `concurrent_configuration_change`, `configuration_io_error`, `rollback_concurrent_change`, `rollback_failed`.
+
+- `stable_source_unverified`: Inspect the installed Aptly package, its ownership and permissions, and the home/runtime ancestor paths locally. Check that the runtime base directory is private. Verify that the selected Node installation has a regular npm `npx-cli.js` file in its expected prefix location with no symlink at that file. Repair the installation or paths as needed before retrying.
+- `stable_source_changed`: Wait for concurrent installs, updates, or other source changes to finish, then retry the affected host.
+- `stable_runtime_limit`: Inspect the installed package tree for excessive files or size and restore a clean installation before retrying. Do not remove shared runtime generations or locks that may be in use.
 
 <a id="guide-ledger-lock-recovery"></a>
 

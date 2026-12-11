@@ -87,7 +87,7 @@ const migrationErrorCodes = new Set([
   'launcher_migration_not_owned', 'launcher_migration_not_standard', 'managed_entry_changed',
   'managed_hook_changed', 'managed_mcp_changed', 'managed_policy_changed',
   'mcp_environment_conflict', 'hook_policy_path_conflict', 'stable_runtime_unverified',
-  'stable_runtime_busy', 'invalid_json', 'invalid_toml',
+  'stable_runtime_busy', 'stable_source_unverified', 'stable_source_changed', 'stable_runtime_limit', 'invalid_json', 'invalid_toml',
   'configuration_shape_conflict', 'unsafe_symlink', 'unsafe_configuration_file',
   'private_directory_permissions', 'private_file_permissions', 'concurrent_configuration_change',
   'configuration_io_error', 'rollback_concurrent_change', 'rollback_failed',
