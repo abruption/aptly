@@ -9,6 +9,11 @@ const require = createRequire(import.meta.url);
 const applicationId = 0x4150544c;
 const userVersion = 1;
 type LockCode = 'ledger_locked' | 'ledger_error';
+/** Only SQLite contention is transient. Keep the public lock error unchanged. */
+export class LedgerBusyError extends Error {
+  readonly code = 'ledger_locked';
+  constructor() { super('ledger_locked'); }
+}
 function fail(code: LockCode): never { throw Object.assign(new Error(code), { code }); }
 const codeOf = (error: unknown): unknown => error && typeof error === 'object' && 'code' in error ? error.code : undefined;
 const sqliteCode = (error: unknown): number | undefined => {
@@ -111,7 +116,8 @@ export function acquireLedgerLock(ledgerPath: string, options: { initialize?: bo
   } catch (error) {
     close(connection, transaction);
     const code = codeOf(error), sqlite = sqliteCode(error);
-    if (code === 'ledger_locked' || sqlite === 5 || sqlite === 6 || sqlite === 11 || sqlite === 26) fail('ledger_locked');
+    if (sqlite === 5 || sqlite === 6) throw new LedgerBusyError();
+    if (code === 'ledger_locked' || sqlite === 11 || sqlite === 26) fail('ledger_locked');
     fail('ledger_error');
   }
 }

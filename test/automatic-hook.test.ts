@@ -7,6 +7,7 @@ import { SpawnContexts } from '../src/spawn-context.ts';
 import { Router, defaultPolicy } from '../src/core.ts';
 import { decisionsProvider } from '../src/provider.ts';
 import { hookInput } from '../src/hook.ts';
+import { acquireLedgerLock } from '../src/ledger-lock.ts';
 import { createTestTemp } from '../test-support/temp.ts';
 
 const event = client => ({ hook_event_name: 'PreToolUse', tool_name: client === 'codex' ? 'collaborationspawn_agent' : 'Agent',
@@ -327,6 +328,246 @@ test('inherited calls retain cache, budget, cancellation, unknown and same-call 
  const unknown=fixture(t,{provider:async()=>{throw Object.assign(Error('synthetic'),{code:'network'});}});
  assert.equal((await unknown.run('codex',inherited())).observation.reason,'network');assert.equal((await unknown.run('codex',inherited())).observation.reason,'outcome_unknown');assert.equal(unknown.calls.length,1);
 });
+const distinctEvent = id => ({ ...event('codex'), tool_use_id: id });
+
+test('defaults serialize three distinct calls in order and release the queue on completion', async t => {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  let active = 0, peak = 0;
+  const f = fixture(t, { provider: async args => {
+    peak = Math.max(peak, ++active);
+    entered.resolve();
+    await release.promise;
+    active--;
+    return { choice: args.profiles[0].id };
+  } });
+  const first = f.run();
+  await entered.promise;
+  const second = f.run('codex', distinctEvent('second'));
+  const third = f.run('codex', distinctEvent('third'));
+  assert.equal(f.calls.length, 1);
+  release.resolve();
+  const results = await Promise.all([first, second, third]);
+  assert.equal(peak, 1);
+  assert.equal(f.calls.length, 3);
+  assert.ok(results.every(result => result.observation.status === 'arguments_updated'));
+  assert.deepEqual(f.calls.map(call => call.input.request_id), results.map(result => result.observation.request_id));
+  assert.equal((await f.run('codex', distinctEvent('second'))).observation.classification, 'cache_hit');
+  assert.equal(f.router.state.calls, 3);
+});
+
+test('two defaults sessions wait for the shared ledger and check its current budget', async t => {
+  for (const limit of [1, 2]) {
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    const f = fixture(t, { routerPolicy: { max_total_calls: limit }, provider: async () => {
+      entered.resolve();
+      await release.promise;
+      return { choice: 'codex-simple' };
+    } });
+    const other = new Router({ policy: f.router.policy, provider: f.router.provider, ledgerPath: f.router.ledgerPath });
+    const first = f.run();
+    await entered.promise;
+    const next = f.run('codex', { ...event('codex'), session_id: 'other-session' }, { router: other });
+    assert.equal(f.calls.length, 1);
+    release.resolve();
+    await first;
+    const result = await next;
+    assert.equal(result.observation.reason, limit === 1 ? 'budget_exhausted' : 'operator_policy_defaults');
+    assert.equal(f.calls.length, limit);
+    assert.equal(JSON.parse(readFileSync(other.ledgerPath, 'utf8')).calls, limit);
+  }
+});
+
+test('overlapping copies of the same event across sessions never dispatch or apply twice', async t => {
+  for (const uncertain of [true, false]) {
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    const f = fixture(t, { provider: async () => {
+      entered.resolve();
+      await release.promise;
+      if (uncertain) throw Object.assign(new Error('synthetic'), { code: 'network' });
+      return { choice: 'codex-simple' };
+    } });
+    const other = new Router({ policy: f.router.policy, provider: f.router.provider, ledgerPath: f.router.ledgerPath });
+    const first = f.run();
+    await entered.promise;
+    const duplicate = f.run('codex', event('codex'), { router: other });
+    release.resolve();
+    const [original, blocked] = await Promise.all([first, duplicate]);
+    assert.equal(blocked.observation.request_id, original.observation.request_id);
+    assert.equal(blocked.observation.reason, uncertain ? 'outcome_unknown' : 'concurrency_limit');
+    assert.equal(blocked.output.hookSpecificOutput.permissionDecision, 'deny');
+    assert.equal(blocked.output.hookSpecificOutput.updatedInput, undefined);
+    assert.equal(f.calls.length, 1);
+    assert.equal(other.state.calls, 1);
+  }
+});
+
+test('a different session completing between preflight and the first lock cannot apply twice', async t => {
+  const f = fixture(t);
+  const completed = await f.run();
+  const other = new Router({ policy: f.router.policy, provider: f.router.provider, ledgerPath: f.router.ledgerPath });
+  const load = other.load.bind(other);
+  // Simulate a read-only snapshot just before the other session committed.
+  // The first writer load sees the actual completion, with no busy lock.
+  other.load = options => {
+    load(options);
+    if (options?.readOnly) other.state.requests[completed.observation.request_id].state = 'unknown';
+  };
+  const duplicate = await f.run('codex', event('codex'), { router: other });
+  assert.equal(duplicate.observation.reason, 'concurrency_limit');
+  assert.equal(duplicate.output.hookSpecificOutput.permissionDecision, 'deny');
+  other.load = load;
+  const replay = await f.run('codex', event('codex'), { router: other });
+  assert.equal(replay.observation.classification, 'cache_hit');
+  assert.equal(f.calls.length, 1);
+});
+
+test('a waiting defaults call rechecks cancellation, policy, context, event, catalog and legacy IDs', async t => {
+  for (const reason of ['call_cancelled', 'automatic_policy_changed', 'context_cancelled', 'call_changed', 'catalog_changed', 'legacy_request_exists']) {
+    const f = fixture(t), ev = event('codex'), controller = new AbortController();
+    const contexts = new SpawnContexts();
+    if (reason === 'context_cancelled') {
+      assert.equal(contexts.register('codex', ev, 'Review the supplied example for incorrect array ordering and return findings.', 4000).status, 'registered');
+    }
+    const gate = acquireLedgerLock(f.router.ledgerPath);
+    let pending;
+    try {
+      pending = f.run('codex', ev, { signal: controller.signal, context: () => contexts.lookup('codex', ev) });
+      if (reason === 'call_cancelled') controller.abort();
+      if (reason === 'automatic_policy_changed') f.write({ ...f.policy, enabled: false });
+      if (reason === 'context_cancelled') contexts.cancel('codex', ev);
+      if (reason === 'call_changed') ev.session_id += '-changed';
+      if (reason === 'catalog_changed') f.router.policy.catalog_version = 'changed';
+      if (reason === 'legacy_request_exists') {
+        const legacy = hookInput({ client: 'codex', event: ev });
+        f.router.state.requests[legacy.request_id] = { digest: 'a'.repeat(64), state: 'unknown' };
+        f.router.save();
+      }
+    } finally { gate.release(); }
+    const result = await pending;
+    assert.equal(result.observation.reason, reason);
+    if (reason === 'legacy_request_exists') {
+      assert.equal(result.observation.request_id, hookInput({ client: 'codex', event: ev }).request_id);
+    }
+    assert.equal(f.calls.length, 0);
+    assert.equal(f.router.state.calls, 0);
+    assert.equal(result.output.hookSpecificOutput?.updatedInput, undefined);
+  }
+});
+
+test('queue expiry before or during reservation sends nothing and permits the same ID later', async t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  for (const timing of ['waiting', 'saving', 'uncontended']) {
+    const f = fixture(t), save = f.router.save.bind(f.router);
+    const gate = timing === 'uncontended' ? undefined : acquireLedgerLock(f.router.ledgerPath);
+    f.router.save = bytes => {
+      save(bytes);
+      if (bytes) now += 8000;
+    };
+    let result;
+    try {
+      const pending = f.run();
+      if (timing === 'waiting') now += 8000;
+      else gate?.release();
+      result = await pending;
+    } finally { gate?.release(); }
+    assert.equal(result.observation.reason, 'hook_queue_timeout');
+    assert.equal(result.observation.classification, 'local_outcome');
+    assert.equal(result.output.hookSpecificOutput.permissionDecision, 'deny');
+    assert.match(result.output.hookSpecificOutput.permissionDecisionReason, /This attempt sent no paid request/);
+    assert.equal(f.calls.length, 0);
+    assert.equal(f.router.state.calls, 0);
+    f.router.save = save;
+    const retry = await f.run();
+    assert.equal(retry.observation.request_id, result.observation.request_id);
+    assert.equal(retry.observation.status, 'arguments_updated');
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.router.state.calls, 1);
+  }
+});
+
+test('revocation during reservation prevents dispatch and restores the budget', async t => {
+  for (const queued of [true, false]) {
+    const f = fixture(t), save = f.router.save.bind(f.router);
+    const gate = queued ? acquireLedgerLock(f.router.ledgerPath) : undefined;
+    f.router.save = bytes => {
+      save(bytes);
+      if (bytes) f.write({ ...f.policy, schema_version: 2, transmission: 'none' });
+    };
+    const pending = f.run();
+    gate?.release();
+    const result = await pending;
+    assert.equal(result.observation.reason, 'automatic_policy_changed');
+    assert.equal(result.observation.classification, 'local_outcome');
+    assert.equal(result.output.hookSpecificOutput.permissionDecision, undefined);
+    assert.equal(f.calls.length, 0);
+    const ledger = JSON.parse(readFileSync(f.router.ledgerPath, 'utf8'));
+    assert.deepEqual(ledger, { version: 1, calls: 0, estimated_usd: 0, days: {}, requests: {} });
+  }
+});
+
+test('a legacy lock stays closed and advisory mode keeps its immediate outcome', async t => {
+  const f = fixture(t);
+  writeFileSync(f.router.ledgerPath + '.lock', '', { mode: 0o600 });
+  assert.equal((await f.run()).observation.reason, 'ledger_locked');
+  const advice = fixture(t, { policy: { mode: 'advisory' } });
+  const gate = acquireLedgerLock(advice.router.ledgerPath);
+  try {
+    const result = await advice.run();
+    assert.equal(result.observation.reason, 'ledger_locked');
+    assert.equal(result.output.hookSpecificOutput.permissionDecision, undefined);
+    assert.equal(advice.calls.length, 0);
+  } finally { gate.release(); }
+});
+
+test('a full defaults queue rejects overflow and drops cancelled waiters without spending', async t => {
+  const f = fixture(t);
+  const gate = acquireLedgerLock(f.router.ledgerPath);
+  const controllers = Array.from({ length: 32 }, () => new AbortController());
+  const pending = controllers.map((controller, i) =>
+    f.run('codex', distinctEvent('waiting-' + i), { signal: controller.signal }));
+  const overflow = distinctEvent('overflow');
+  try {
+    const duplicate = await f.run('codex', distinctEvent('waiting-0'));
+    assert.equal(duplicate.observation.reason, 'concurrency_limit');
+    const result = await f.run('codex', overflow);
+    assert.equal(result.observation.reason, 'hook_queue_full');
+    assert.equal(result.output.hookSpecificOutput.permissionDecision, 'deny');
+    assert.match(result.output.hookSpecificOutput.additionalContext, /This attempt sent no paid request/);
+  } finally {
+    for (const controller of controllers) controller.abort();
+    gate.release();
+  }
+  const cancelled = await Promise.all(pending);
+  assert.ok(cancelled.every(result => result.observation.reason === 'call_cancelled'));
+  assert.equal(f.calls.length, 0);
+  assert.equal((await f.run('codex', overflow)).observation.status, 'arguments_updated');
+  assert.equal(f.calls.length, 1);
+});
+
+test('a failed rollback after queue expiry keeps the unknown reservation closed', async t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const f = fixture(t), save = f.router.save.bind(f.router);
+  f.router.save = bytes => {
+    if (!bytes) throw new Error('synthetic rollback failure');
+    save(bytes);
+    now += 8000;
+  };
+  const gate = acquireLedgerLock(f.router.ledgerPath);
+  const pending = f.run();
+  gate.release();
+  const blocked = await pending;
+  assert.equal(blocked.observation.reason, 'ledger_error');
+  assert.doesNotMatch(blocked.output.hookSpecificOutput.additionalContext, /This attempt sent no paid request/);
+  f.router.save = save;
+  const repeated = await f.run();
+  assert.equal(repeated.observation.request_id, blocked.observation.request_id);
+  assert.equal(repeated.observation.reason, 'outcome_unknown');
+  assert.equal(f.router.state.calls, 1);
+  assert.equal(f.calls.length, 0);
+});
+
 test('inherited concurrent calls use one bounded provider request and never imply execution',async t=>{
  let release,ready;const waiting=new Promise(r=>release=r),started=new Promise(r=>ready=r);
  const f=fixture(t,{provider:async a=>{ready();await waiting;return {choice:a.profiles[0].id};}}),ev=event('codex');ev.tool_input.fork_turns='all';

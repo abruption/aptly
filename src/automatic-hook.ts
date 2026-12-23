@@ -197,17 +197,21 @@ function boundedSummary(call: NativeCall, maxBytes: number): { summary?: string;
   for (const point of first) { const size = Buffer.byteLength(point); if (bytes + size > budget) break; clipped += point; bytes += size; }
   return { summary: prefix + clipped };
 }
-function bindCall(call: NativeCall, policy: AutoPolicy, policyFingerprint: string, catalog: string, contextDigest?: string): { request_id?: string; reason?: string } {
+function bindCall(call: NativeCall, policy: AutoPolicy, policyFingerprint: string, catalog: string, contextDigest?: string, verifyOnly = false): { request_id?: string; reason?: string } {
   const binding = { ...(contextDigest ? {context_digest:contextDigest} : {}), schema_version: 1, input_digest: call.digest, payload_digest: call.payloadDigest, policy_fingerprint: policyFingerprint, catalog_fingerprint: catalog,
     request_id: hash(['aptly-auto-hook-v1', call.callKey, call.payloadDigest, policyFingerprint, catalog, ...(contextDigest?[contextDigest]:[])]) };
   const path = join(policy.state_directory, `hook-call-${call.callKey}.json`);
   let fd: number | undefined;
   try {
     assertPrivateStatePath(path);
-    try { fd = openSync(path, 'wx', 0o600); }
-    catch (error) {
-      if (!plain(error) && !(error instanceof Error)) throw error;
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    if (!verifyOnly) {
+      try { fd = openSync(path, 'wx', 0o600); }
+      catch (error) {
+        if (!plain(error) && !(error instanceof Error)) throw error;
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      }
+    }
+    if (fd === undefined) {
       const previous: unknown = JSON.parse(readRegularFile(path, { privateFile: true, maxBytes: 2048 }).toString('utf8'));
       if (!plain(previous) || Object.keys(previous).length !== Object.keys(binding).length ||
         Object.entries(binding).some(([key, value]) => previous[key] !== value)) return { reason: 'call_conflict' };
@@ -223,6 +227,9 @@ function bindCall(call: NativeCall, policy: AutoPolicy, policyFingerprint: strin
 
 /** Operator default selection only. No provenance_verified/evidence_verified host claim. */
 export async function automaticHook({ client, event, router, policyPath, signal, context, stillCurrent, onObservation, onNeedsContext, onBlockedAdvice }: AutomaticHookOptions): Promise<AutomaticHookResult> {
+  // The installed Hook has 20 seconds. Leave time for the provider and
+  // three seconds for persistence, final checks, statistics and transport.
+  const deadline = performance.now() + Math.min(7000, 17000 - router.policy.timeout_ms);
   const observation=initialHookObservation(client,event);
   let activeMode:'defaults'|'advisory'|undefined;
   let budgetLimit:string|undefined;
@@ -236,7 +243,10 @@ export async function automaticHook({ client, event, router, policyPath, signal,
       result.output={hookSpecificOutput:{hookEventName:'PreToolUse',additionalContext:`Aptly automatic routing is inactive (${effectiveTransmission(currentPolicy)}). Original arguments are preserved.`}};
       return result;
     }
-    const message=`Aptly could not select compatible subagent defaults (${reason}${reason==='budget_exhausted'&&budgetLimit?'; '+budgetLimit:''}). Original arguments and execution constraints are preserved; no child execution is observed. Report this outcome. Do not repeat an uncertain paid request with a new ID or change history, explicit choices, roles or permissions to bypass this result.`;
+    const queueBlocked = reason === 'hook_queue_timeout' || reason === 'hook_queue_full';
+    const message = queueBlocked
+      ? `Aptly could not start routing in time (${reason}). This attempt sent no paid request. Report the block. Only retry the same event with the same identity and arguments after confirming no other attempt is pending or uncertain. Do not create a new ID.`
+      : `Aptly could not select compatible subagent defaults (${reason}${reason==='budget_exhausted'&&budgetLimit?'; '+budgetLimit:''}). Original arguments and execution constraints are preserved; no child execution is observed. Report this outcome. Do not repeat an uncertain paid request with a new ID or change history, explicit choices, roles or permissions to bypass this result.`;
     result.output={hookSpecificOutput:{hookEventName:'PreToolUse',additionalContext:message,
       ...(currentPolicy.mode==='defaults'?{permissionDecision:'deny',permissionDecisionReason:message}:{})}};
     result.observation.status=currentPolicy.mode==='defaults'?'blocked':'preserved';
@@ -329,6 +339,18 @@ export async function automaticHook({ client, event, router, policyPath, signal,
     const bound = bindCall(call, loaded.policy, loaded.fingerprint, catalog, supplied?.fingerprint);
     if (!bound.request_id) return preserve(bound.reason ?? 'automatic_state_unavailable');
     const request_id = bound.request_id;
+    // The queue can outlive a policy, prepared description or event. Recheck
+    // under the ledger gate before consuming the cache or reserving a call.
+    const validate = () => {
+      const latest = loadAutomaticHookPolicy(policyPath);
+      if (!latest.policy?.enabled || latest.fingerprint !== loaded.fingerprint) return 'automatic_policy_changed';
+      const current = readCall(client, event);
+      if (!current || current.callKey !== call.callKey || current.payloadDigest !== call.payloadDigest) return 'call_changed';
+      const prepared = context?.();
+      if (prepared?.reason || prepared?.fingerprint !== supplied?.fingerprint) return prepared?.reason ?? 'context_changed';
+      if (catalogFingerprint(router.policy) !== catalog) return 'catalog_changed';
+      return bindCall(call, latest.policy, loaded.fingerprint!, catalog, supplied?.fingerprint, true).reason;
+    };
     const snapshot = structuredClone(call.event);
     observation.classification='evaluating';
     observation.request_id=request_id;
@@ -339,9 +361,10 @@ export async function automaticHook({ client, event, router, policyPath, signal,
       task: { summary: summary.summary, operation: 'analysis', context_sufficient: true },
       eligible_profile_ids: classifyProfiles.map(profile=>profile.id),
       constraints: { model_pinned: false, effort_pinned: false, role_pinned: false, fork_inherits: false },
-    }, signal);
+    }, signal, activeMode === 'defaults' ? { deadline, legacyId, stillCurrent, validate } : undefined);
     if(recommendation.reason==='budget_exhausted'&&['max_daily_calls','max_total_calls','max_estimated_usd'].includes(recommendation.budget_limit??''))budgetLimit=recommendation.budget_limit;
     observation.classification=recommendation.cached?'cache_hit':typeof recommendation.latency_ms==='number'?'provider_requested':'local_outcome';
+    if (recommendation.reason === 'legacy_request_exists') return preserve('legacy_request_exists', legacyId);
     const profile=validatedHookProfile(client,recommendation,router.policy);
     if(profile&&classifyProfiles.some(candidate=>candidate.id===profile.id)){observation.recommendation='produced';observation.profile_id=profile.id;observation.application='blocked';}
     if (signal?.aborted || (stillCurrent && (await stillCurrent() !== true || signal?.aborted))) return preserve('call_cancelled', request_id);
@@ -356,6 +379,8 @@ export async function automaticHook({ client, event, router, policyPath, signal,
     if (!profile || observation.recommendation!=='produced') {
       if(recommendation.status==='needs_context')return needsContext(recommendation.reason,request_id);
       const allowed = ['preserved_constraints', 'unsupported_profile', 'invalid_response', 'invalid_choice', 'provider_abstained', 'no_candidates', 'insufficient_context',
+        'hook_queue_full', 'hook_queue_timeout', 'call_conflict', 'automatic_state_unavailable', 'automatic_policy_changed',
+        'call_changed', 'catalog_changed', 'context_changed', 'context_expired', 'context_cancelled', 'context_mismatch', 'call_cancelled',
         'provider_needs_context', 'budget_exhausted', 'concurrency_limit', 'ledger_locked', 'request_conflict', 'outcome_unknown', 'ledger_error', 'ledger_full', 'ledger_too_large', 'timeout', 'refused',
         'truncated', 'invalid_json', 'unauthorized', 'rate_limited', 'network', 'provider_error', 'sensitive_input', 'invalid_input'];
       return preserve(allowed.includes(recommendation.reason) ? recommendation.reason : 'recommendation_unavailable', request_id);
