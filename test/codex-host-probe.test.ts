@@ -136,7 +136,9 @@ test('forbidden model execution and config writes are rejected before sending to
 
 for (const [mode, code] of [['error', 'probe_rpc_error'], ['malformed', 'probe_protocol_error'], ['timeout', 'probe_timeout'], ['exit', 'probe_process_closed']]) {
   test(`probe ${mode} produces a fixed error and closes without hanging`, { timeout: 5000 }, async t => {
-    const { rpc } = fakeRpc(t, mode, 300);
+    // Only the silence case needs a short deadline. The other cases must
+    // observe the child process result even when the runner is slow to spawn it.
+    const { rpc } = fakeRpc(t, mode, mode === 'timeout' ? 300 : 3000);
     try {
       await assert.rejects(rpc.request('config/read', {}), safeError(code));
     } finally { await rpc.close(); }
