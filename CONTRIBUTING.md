@@ -37,6 +37,33 @@ The default tests use synthetic inputs, deterministic providers, and local stdio
 
 Tests create owner-only `codex-*` directories and remove only directories they created. Their temporary root follows the workspace volume when developing on a configured external volume; other environments use the operating system temporary directory. `POC_TEST_TMP_ROOT` can select an absolute temporary root. It must remain under the same volume's temporary root when the workspace is on a configured external volume. Persistent-state tests run without optional skips.
 
+## Validate macOS on the Mac mini
+
+Run the following from a clean, isolated checkout of the candidate commit on the Mac mini. Use a separate clean checkout of the same commit for each Node major, 24 and 26. Select the intended Node version before running the commands.
+
+```sh
+(
+  set -eu
+  unset OPENAI_API_KEY ANTHROPIC_API_KEY
+  export APTLY_SKIP_SETUP=1 ROUTER_PROVIDER=fixture
+  git rev-parse HEAD
+  sw_vers -productVersion
+  node -p 'process.platform + " " + process.arch'
+  node --version
+  npm --version
+  npm ci --ignore-scripts --no-audit --no-fund
+  npm run typecheck
+  npm run build
+  npm test
+  npm run check:release
+  npm run check:docs
+  npm run poc
+  npm run test:package
+)
+```
+
+Record the commit, macOS version, architecture, exact Node versions and results in the PR or release evidence. Include any failed, skipped or unavailable checks. Use the architecture reported by Node so runs under Rosetta are recorded as x64. Keep raw logs local and share the redacted results.
+
 ## Changes and evidence
 
 - Keep classification and host execution separate. Provider responses may select only trusted catalog profiles.
