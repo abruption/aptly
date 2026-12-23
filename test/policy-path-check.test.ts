@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdirSync,writeFileSync,readFileSync,readdirSync,statSync,cpSync} from 'node:fs';
+import {mkdirSync,writeFileSync,readFileSync,readdirSync,statSync,cpSync,chmodSync} from 'node:fs';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {checkSetup,setupHosts,prepareCredentialReference,migrateLauncher} from '../src/setup.ts';
@@ -56,6 +56,14 @@ test('default selected home reports an elsewhere reference and direct check reje
 test('launcher migration preserves and diagnoses a copied owned registration with another policy path',t=>{
  const home=createTestTemp(t,'codex-policy-migration-'),original=join(home,'original'),copied=join(home,'copied');mkdirSync(original);
  const initial={home,env:{CODEX_HOME:original},clients:['codex'] as ('codex')[]};assert.equal(setupHosts(initial).status,'complete');cpSync(original,copied,{recursive:true});
+ // The copied fixture must pass the private-state checks before migration
+ // can diagnose the policy path. Set its modes explicitly after cpSync.
+ if (process.platform !== 'win32') {
+  chmodSync(join(copied,'aptly'),0o700);
+  chmodSync(join(copied,'aptly','state'),0o700);
+  chmodSync(join(copied,'aptly','auto-policy.json'),0o600);
+  chmodSync(join(copied,'aptly','setup-ownership.json'),0o600);
+ }
  const options={...initial,env:{CODEX_HOME:copied}},before=snapshot(home);
  for(const dry of [true,false]){const result=migrateLauncher(options,dry),item=result.clients[0];assert.deepEqual(item.codes,['mcp_environment_conflict','hook_policy_path_conflict']);assert.equal(item.policy_location,'elsewhere');assert.equal(item.selected_home_source,'override');assert.ok(!JSON.stringify(result).includes(JSON.stringify(home).slice(1,-1)));assert.ok(!JSON.stringify(result).includes('migrate-launcher'));assert.deepEqual(snapshot(home),before);}
 });
