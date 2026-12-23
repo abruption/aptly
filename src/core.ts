@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { openSync, closeSync, fstatSync, readSync, writeFileSync, renameSync, unlinkSync, lstatSync, chmodSync, fchmodSync, constants, type Stats } from 'node:fs';
 import { isRecord, errorCode } from './types.ts';
 import { builtInProfiles, resolveCatalog, isSupportedProfile } from './catalog.ts';
-import { acquireLedgerLock } from './ledger-lock.ts';
+import { setTimeout as delay } from 'node:timers/promises';
+import { acquireLedgerLock, LedgerBusyError } from './ledger-lock.ts';
 import { isAntigravityProfile } from './antigravity-catalog.ts';
 import type { AntigravityScope } from './antigravity-catalog.ts';
 import { defaultBudgetLimits } from './budget.ts';
@@ -22,6 +23,13 @@ interface LedgerRecord { digest: string; state: 'complete' | 'unknown'; result?:
 type AdvisoryScope = AntigravityScope;
 interface LedgerState { version: 1; scope?: AdvisoryScope; calls: number; estimated_usd: number; days: Record<string, number>; requests: Record<string, LedgerRecord>; }
 interface RouterOptions { policy?: RoutingPolicy; provider?: RoutingProvider; ledgerPath?: string; budgetConfigurable?: boolean; advisoryScope?: AdvisoryScope; }
+/** Internal admission checks for automatic defaults only. Never part of a request or its digest. */
+interface HookAdmission {
+  deadline: number;
+  legacyId: string;
+  stillCurrent?: () => boolean | Promise<boolean>;
+  validate: () => string | undefined;
+}
 type Metadata = Pick<RoutingResult, 'latency_ms' | 'confidence' | 'usage'>;
 const clone = <T>(value: T): T => structuredClone(value);
 const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(canonical) : isRecord(value) ? Object.fromEntries(Object.keys(value).sort().map(k => [k, canonical(value[k])])) : value;
@@ -125,6 +133,7 @@ export class Router {
   active: number;
   private budgetConfigurable: boolean;
   private heldLedgerLock: LedgerLock | undefined;
+  private readonly defaultCalls = new Set<string>();
   private readonly advisoryScope: AdvisoryScope | undefined;
   constructor({ policy = defaultPolicy, provider, ledgerPath, budgetConfigurable = policy === defaultPolicy, advisoryScope }: RouterOptions = {}) {
     this.advisoryScope = advisoryScope;
@@ -223,7 +232,9 @@ export class Router {
       if (!current.isFile() || current.isSymbolicLink() || current.dev !== before.dev || current.ino !== before.ino) throw new Error('unsafe_ledger');
       chmodSync(this.ledgerPath, 0o600);
     }
-    this.state = state;
+    // A nested read-only preflight must still validate the file, but the
+    // active writer owns the current reservation until it releases the gate.
+    if (!readOnly || !this.active) this.state = state;
   }
   save(reservedBytes = 0): void {
     if (!this.ledgerPath) return;
@@ -265,18 +276,28 @@ export class Router {
   }
   /** Independent task advice. Omitted constraints mean no caller-declared pins,
    * not verified host settings. A legacy provenance flag grants no authority. */
-  async advise(input: unknown, signal?: AbortSignal): Promise<RoutingResult> {
+  async advise(input: unknown, signal?: AbortSignal, admission?: HookAdmission): Promise<RoutingResult> {
     const invalid = (): RoutingResult => this.result('unavailable', 'invalid_input');
     if (!keysOnly(input, ['request_id', 'client', 'task', 'eligible_profile_ids', 'constraints']) || !isClient(input.client, this.advisoryScope)) return invalid();
     const constraints = own(input, 'constraints') ? input.constraints : {};
     if (!keysOnly(constraints, [...preservedFields, 'provenance_verified']) || Object.values(constraints).some(value => typeof value !== 'boolean')) return invalid();
     const declared = Object.fromEntries(preservedFields.map(key => [key, constraints[key] ?? false]));
-    return this.route({ ...input,
+    const request = { ...input,
       eligible_profile_ids: own(input, 'eligible_profile_ids') ? input.eligible_profile_ids : this.policy.profiles.filter(profile => profile.client === input.client).map(profile => profile.id),
       constraints: declared,
-    }, 'advisory', signal);
+    };
+    if (!admission) return this.route(request, 'advisory', signal);
+    if (typeof input.request_id !== 'string') return invalid();
+    const id = input.request_id;
+    // Keep the owner in the FIFO until it releases its slot. Duplicate events
+    // must not queue behind themselves or receive a second application.
+    if (this.defaultCalls.has(id)) return this.result('unavailable', 'concurrency_limit');
+    if (this.defaultCalls.size >= 32) return this.result('unavailable', 'hook_queue_full');
+    this.defaultCalls.add(id);
+    try { return await this.route(request, 'advisory', signal, admission); }
+    finally { this.defaultCalls.delete(id); }
   }
-  private async route(input: unknown, kind: 'hook'|'advisory', signal?: AbortSignal): Promise<RoutingResult> {
+  private async route(input: unknown, kind: 'hook'|'advisory', signal?: AbortSignal, admission?: HookAdmission): Promise<RoutingResult> {
     const cancelled = (): RoutingResult => this.result('unavailable', 'call_cancelled');
     if (signal?.aborted) return cancelled();
     const invalid = (): RoutingResult => this.result('unavailable', 'invalid_input');
@@ -305,20 +326,54 @@ export class Router {
     // namespace within the SAME request ledger, so cross-purpose ID reuse cannot
     // reuse results or automatically retry a previously uncertain paid request.
     const hash = kind === 'hook' ? digest({ input: req, policy: this.semanticPolicy() }) : digest({ kind: 'advisory-v1', input: req, policy: this.semanticPolicy() });
-    if (this.active >= this.policy.max_concurrency) return this.result('unavailable', 'concurrency_limit');
+    const alreadyComplete = admission && this.state.requests[req.request_id]?.state === 'complete';
+    let waited = false;
     let lock: LedgerLock | undefined;
-    if (this.ledgerPath) {
-      try { lock = acquireLedgerLock(this.ledgerPath); }
-      catch (error) { return this.result('unavailable', errorCode(error) === 'ledger_locked' ? 'ledger_locked' : 'ledger_error'); }
+    let backoff = 20;
+    // Retry only admission, never a reservation or provider result. A blocking
+    // busy_timeout would prevent an in-process owner from making progress.
+    for (;;) {
+      if (signal?.aborted) return cancelled();
+      if (admission && performance.now() >= admission.deadline) return this.result('unavailable', 'hook_queue_timeout');
+      const atHead = !admission || this.defaultCalls.values().next().value === req.request_id;
+      if (atHead && this.active < this.policy.max_concurrency) {
+        if (!this.ledgerPath) break;
+        try {
+          lock = acquireLedgerLock(this.ledgerPath);
+          break;
+        } catch (error) {
+          if (!admission || !(error instanceof LedgerBusyError)) {
+            return this.result('unavailable', errorCode(error) === 'ledger_locked' ? 'ledger_locked' : 'ledger_error');
+          }
+        }
+      }
+      if (!admission) return this.result('unavailable', 'concurrency_limit');
+      waited = true;
+      const remaining = admission.deadline - performance.now();
+      if (remaining <= 0) return this.result('unavailable', 'hook_queue_timeout');
+      try {
+        await delay(Math.min(backoff, remaining), undefined, { signal });
+        if (admission.stillCurrent && await admission.stillCurrent() !== true) return cancelled();
+      } catch { return cancelled(); }
+      backoff = Math.min(100, backoff * 2);
     }
     this.heldLedgerLock = lock;
     this.active++;
     try {
       this.load();
+      if (admission && own(this.state.requests, admission.legacyId)) return this.result('unavailable', 'legacy_request_exists');
+      if (waited && admission) {
+        const reason = admission.validate();
+        if (reason) return this.result('unavailable', reason);
+      }
       const previous = own(this.state.requests, req.request_id) ? this.state.requests[req.request_id] : undefined;
       if (previous) {
         if (previous.digest !== hash) return this.result('unavailable', 'request_conflict');
         if (previous.state !== 'complete') return this.result('unavailable', 'outcome_unknown');
+        // A different session completed this event after our preflight,
+        // possibly even before our first attempt to acquire the gate.
+        // Do not give both overlapping callers an instruction to apply it.
+        if (admission && !alreadyComplete) return this.result('unavailable', 'concurrency_limit');
         this.validateOutcome(previous.result);
         if (previous.result.policy_version !== this.policy.version || previous.result.catalog_version !== this.policy.catalog_version ||
           (previous.result.status === 'recommended' && !profiles.some(p => p.id === previous.result?.profile_id && digest(p) === digest(previous.result?.profile)))) return this.result('unavailable', 'ledger_error');
@@ -349,6 +404,7 @@ export class Router {
         return this.result('unavailable', errorCode(e) === 'unauthorized' ? 'unauthorized' : 'provider_error');
       }
       if (signal?.aborted) return cancelled();
+      if (admission && performance.now() >= admission.deadline) return this.result('unavailable', 'hook_queue_timeout');
       const day = new Date().toISOString().slice(0, 10);
       const exhausted=this.budgetSnapshot(day).exhausted_by;
       if (exhausted.length) return this.result('unavailable', 'budget_exhausted', {budget_limit:exhausted[0]});
@@ -361,16 +417,16 @@ export class Router {
       this.state.days[day] = (dailyCalls ?? 0) + 1;
       this.state.estimated_usd = estimated;
       this.state.requests[req.request_id] = { digest: hash, state: 'unknown' };
-      try { this.save(this.ledgerPath ? this.completionSpace(hash, profiles) : 0); }
-      catch (error) {
+      const restoreReservation = () => {
         this.state.calls = calls;
         this.state.estimated_usd = estimated_usd;
         if (dailyCalls === undefined) delete this.state.days[day];
         else this.state.days[day] = dailyCalls;
         if (previous === undefined) delete this.state.requests[req.request_id];
         else this.state.requests[req.request_id] = previous;
-        throw error;
-      }
+      };
+      try { this.save(this.ledgerPath ? this.completionSpace(hash, profiles) : 0); }
+      catch (error) { restoreReservation(); throw error; }
       const controller = new AbortController();
       const { promise: interrupted, reject } = Promise.withResolvers<never>();
       let stopped: 'call_cancelled' | 'timeout' | undefined;
@@ -388,13 +444,28 @@ export class Router {
       const started = performance.now();
       const latency = (): number => Math.min(maxStoredLatencyMs, Math.round((performance.now() - started) * 1000) / 1000);
       try {
+        let notDispatched: string | undefined;
         const response: unknown = await Promise.race([
           interrupted,
           Promise.resolve().then(() => {
             controller.signal.throwIfAborted();
+            if (admission) {
+              // A slow reservation write may outlive the policy or deadline.
+              notDispatched = admission.validate();
+              if (!notDispatched && performance.now() >= admission.deadline) notDispatched = 'hook_queue_timeout';
+              if (notDispatched) return;
+            }
             return this.provider({ input: clone(req), profiles: clone(profiles), signal: controller.signal });
           }),
         ]);
+        if (notDispatched) {
+          // Only a local decision before entering the provider can unwind
+          // this reservation. Never infer that from a provider response.
+          restoreReservation();
+          try { this.save(); }
+          catch (error) { return this.result('unavailable', ledgerErrorReason(error)); }
+          return this.result('unavailable', notDispatched);
+        }
         controller.signal.throwIfAborted();
         if (!isRecord(response) || typeof response.choice !== 'string' || (own(response, 'confidence') && (typeof response.confidence !== 'number' || !Number.isFinite(response.confidence) || response.confidence < 0 || response.confidence > 1))) return complete(this.result('keep_current', 'invalid_response', { latency_ms: latency() }));
         const metadata: Metadata = { latency_ms: latency() };

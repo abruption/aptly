@@ -54,6 +54,10 @@ The guarantee covers supported calls handled by an enabled, trusted Hook on a co
 
 After a valid enabled policy and eligible call are established, `defaults` returns a deny decision and a safe reason for incompatible application, budget exhaustion, classification failure or unknown outcomes. Original arguments and constraints remain intact, but that spawn does not proceed. For unverified inherited history, report the constraint instead of silently running parent defaults or switching to `none`. `advisory` describes the limit without blocking. Missing/disabled policy, explicit tuples, fixed roles and resume remain intentional local preservation paths rather than blanket denials.
 
+In `defaults` mode, distinct calls wait in arrival order within one router. Each router accepts up to 32 active and waiting defaults calls combined. Sessions that share a request log also wait for its writer, with no ordering guarantee across sessions. The wait uses at most 7 seconds of the installed Hook’s 20-second timeout. Aptly checks the policy, context and remaining budget again before sending a request.
+
+If the queue fills (`hook_queue_full`) or the time runs out (`hook_queue_timeout`), the Hook blocks the spawn. This attempt sent no paid request. Retry only if the host can replay the same event with the same identity and arguments and you have confirmed that no other attempt is pending or uncertain. Otherwise, report the block and stop. Never use a new ID to retry an uncertain request.
+
 With a recovery ID, use `get_spawn_routing_observation({retry_id})` on the same MCP process, or use the existing `{client, event}` form. Mixed or partial forms are rejected. Original `awaiting_context` and `context_retry.outcome` are separate stages; rejected duplicates appear under `last_attempt` without replacing an earlier classification outcome. Lookups incur no paid request and do not renew retention. Execution always remains `not_observed`; neither advice nor argument updates establish actual child execution.
 
 ## Related topics
